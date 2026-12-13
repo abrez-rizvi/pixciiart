@@ -32,18 +32,23 @@ float bayer2(ivec2 c) {
   return 1.0 / 4.0 - 0.375;
 }
 
+const int BAYER4[16] = int[16](
+   0,  8,  2, 10,
+  12,  4, 14,  6,
+   3, 11,  1,  9,
+  15,  7, 13,  5
+);
+
+const vec2 CARDINAL[4] = vec2[4](
+  vec2(1.0, 0.0),
+  vec2(0.0, 1.0),
+  vec2(-1.0, 0.0),
+  vec2(0.0, -1.0)
+);
+
 float bayer4(ivec2 c) {
-  int x = c.x & 3;
-  int y = c.y & 3;
-  int idx = y * 4 + x;
-  // Standard 4x4 Bayer values in 0..15
-  int m[16] = int[16](
-     0,  8,  2, 10,
-    12,  4, 14,  6,
-     3, 11,  1,  9,
-    15,  7, 13,  5
-  );
-  return (float(m[idx]) + 0.5) / 16.0 - 0.5;
+  int idx = (c.y & 3) * 4 + (c.x & 3);
+  return (float(BAYER4[idx]) + 0.5) / 16.0 - 0.5;
 }
 
 vec4 sampleBlock(vec2 blockCoord, float blockPx) {
@@ -92,8 +97,7 @@ void main() {
     float nearEnergy = 0.0;
     vec3 nearCol = vec3(0.0);
     for (int k = 0; k < 4; k++) {
-      float ang = float(k) * 1.5707963;
-      vec2 tapUv = clamp(cellUv + vec2(cos(ang), sin(ang)) * (blockPx * 3.5) * invRes, 0.001, 0.999);
+      vec2 tapUv = clamp(cellUv + CARDINAL[k] * (blockPx * 3.5) * invRes, 0.001, 0.999);
       vec4 tap = texture(u_sourceTex, tapUv);
       float tl = dot(max(vec3(0.0), tap.rgb - u_bg), vec3(0.24, 0.64, 0.12));
       nearEnergy = max(nearEnergy, max(tl, tap.a * 0.7));

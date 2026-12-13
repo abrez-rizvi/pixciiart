@@ -11,8 +11,6 @@ import crtCompositeFragSrc from './shaders/crtComposite.frag.glsl?raw';
 import { rgbaBufferToAsciiText } from './ascii-export';
 
 import {
-  ATLAS_COLS,
-  ATLAS_ROWS,
   GridMetrics,
   MAX_RAMP_LEN,
   cellToScreenCoords,
@@ -26,6 +24,7 @@ import {
   EngineMetrics,
   MediaElementSource,
   NormalizedPinnedCell,
+  PaletteSpec,
   SceneSpec,
   ShaderCompileError,
   ViewMode,
@@ -40,6 +39,19 @@ interface FramebufferTarget {
   width: number;
   height: number;
 }
+
+interface PipelineFbos {
+  source: FramebufferTarget;
+  pixel: FramebufferTarget;
+  ascii: FramebufferTarget;
+  preCrt: FramebufferTarget;
+  bloomHalfA: FramebufferTarget;
+  bloomHalfB: FramebufferTarget;
+  bloomQuarterA: FramebufferTarget;
+  bloomQuarterB: FramebufferTarget;
+}
+
+type PaletteRgb = Record<keyof PaletteSpec, [number, number, number]>;
 
 interface CompiledProgram {
   program: WebGLProgram;
@@ -97,14 +109,7 @@ export class AmalgamationPipeline {
   private customGlslProgram: CompiledProgram | null = null;
   private customGlslSource = '';
 
-  private sourceFbo: FramebufferTarget | null = null;
-  private pixelFbo: FramebufferTarget | null = null;
-  private asciiFbo: FramebufferTarget | null = null;
-  private preCrtFbo: FramebufferTarget | null = null;
-  private bloomHalfA: FramebufferTarget | null = null;
-  private bloomHalfB: FramebufferTarget | null = null;
-  private bloomQuarterA: FramebufferTarget | null = null;
-  private bloomQuarterB: FramebufferTarget | null = null;
+  private fbos: PipelineFbos | null = null;
 
   private fontAtlasTex: WebGLTexture;
   private mediaTex: WebGLTexture;
@@ -122,10 +127,13 @@ export class AmalgamationPipeline {
   private gridMetrics: GridMetrics;
 
   private spec: SceneSpec;
+  private paletteRgb!: PaletteRgb;
   private pinnedCells: NormalizedPinnedCell[] = [];
   private pinnedDirty = true;
   private pinnedTexCols = 0;
   private pinnedTexRows = 0;
+  private pinnedCharBuf: Uint8Array | null = null;
+  private pinnedColorBuf: Uint8Array | null = null;
 
   private rampIndices = new Int32Array(MAX_RAMP_LEN);
   private rampLen = 0;
@@ -144,6 +152,7 @@ export class AmalgamationPipeline {
     { u: 0, v: 0, age: 0, strength: 0 },
     { u: 0, v: 0, age: 0, strength: 0 },
   ];
+  private readonly rippleBuf = new Float32Array(16);
   private nextRippleIdx = 0;
 
   private fpsSmoothed = 60;
@@ -189,8 +198,18 @@ export class AmalgamationPipeline {
     const glMaxTex = (gl.getParameter(gl.MAX_TEXTURE_SIZE) as number) || 4096;
     this.maxTextureSize = Math.max(1024, Math.min(4096, glMaxTex));
 
-    // Compile shared fullscreen vertex shader & built-in passes
+    // Compile shared fullscreen vertex shader, validate custom GLSL early, then compile built-in passes
     this.vertShader = this.compileShader(gl.VERTEX_SHADER, fullscreenVertSrc, 'fullscreen.vert');
+    try {
+      this.syncSourceProgram(this.spec);
+    } catch (err) {
+      gl.deleteShader(this.vertShader);
+      gl.deleteVertexArray(this.vao);
+      if (this.releaseContextOnDestroy) {
+        gl.getExtension('WEBGL_lose_context')?.loseContext();
+      }
+      throw err;
+    }
     this.flowProgram = this.linkFragmentProgram(flowRibbonsFragSrc, 'flowRibbons.frag');
     this.textureSourceProgram = this.linkFragmentProgram(
       textureSourceFragSrc,
@@ -224,10 +243,9 @@ export class AmalgamationPipeline {
     );
 
     this.gridMetrics = computeGridMetrics(640, 360, 1, this.spec.ascii.cellHeight, this.glyphAspect);
+    this.syncPaletteRgb();
     this.syncAsciiRamp();
-    this.syncSourceProgram(this.spec);
     this.resizeIfNeeded();
-    this.rebuildFontAtlasIfNeeded();
 
     // Pointer listeners
     this.onPointerMoveBound = (e) => this.handlePointerMove(e);
@@ -304,11 +322,6 @@ export class AmalgamationPipeline {
         uniforms.set(cleanName, loc);
         uniformTypes.set(cleanName, info.type);
       }
-      const rawLoc = gl.getUniformLocation(program, info.name);
-      if (rawLoc && info.name !== cleanName) {
-        uniforms.set(info.name, rawLoc);
-        uniformTypes.set(info.name, info.type);
-      }
     }
 
     return { program, uniforms, uniformTypes };
@@ -382,6 +395,28 @@ export class AmalgamationPipeline {
     return null;
   }
 
+  private destroyFbos(): void {
+    if (!this.fbos) return;
+    for (const target of Object.values(this.fbos)) {
+      this.destroyFramebuffer(target);
+    }
+    this.fbos = null;
+  }
+
+  private syncPaletteRgb(): void {
+    const pal = this.spec.palette;
+    this.paletteRgb = {
+      background: hexToRgbFloat(pal.background),
+      cyan: hexToRgbFloat(pal.cyan),
+      mint: hexToRgbFloat(pal.mint),
+      cobalt: hexToRgbFloat(pal.cobalt),
+      violet: hexToRgbFloat(pal.violet),
+      core: hexToRgbFloat(pal.core),
+      asciiLow: hexToRgbFloat(pal.asciiLow),
+      asciiHigh: hexToRgbFloat(pal.asciiHigh),
+    };
+  }
+
   private rebuildFontAtlasIfNeeded(): void {
     const { fontFamily, cellHeight } = this.spec.ascii;
     if (
@@ -437,6 +472,7 @@ export class AmalgamationPipeline {
     const prevRamp = this.spec.ascii.ramp;
 
     this.spec = nextSpec;
+    this.syncPaletteRgb();
     if (nextSpec.ascii.ramp !== prevRamp) {
       this.syncAsciiRamp();
     }
@@ -492,26 +528,16 @@ export class AmalgamationPipeline {
       cssH !== this.cssHeight ||
       Math.abs(dpr - this.dpr) > 0.01;
 
-    if (!sizeChanged && this.sourceFbo) {
+    if (!sizeChanged && this.fbos) {
       return false;
     }
 
     this.cssWidth = cssW;
     this.cssHeight = cssH;
     this.dpr = dpr;
-    this.canvas.width = nextMetrics.canvasW;
-    this.canvas.height = nextMetrics.canvasH;
-    this.gridMetrics = nextMetrics;
 
     this.rebuildFontAtlasIfNeeded();
-    // Recompute gridMetrics if glyphAspect changed on DPR update
-    this.gridMetrics = computeGridMetrics(
-      cssW,
-      cssH,
-      dpr,
-      this.spec.ascii.cellHeight,
-      this.glyphAspect
-    );
+    this.updateGridMetrics();
     this.canvas.width = this.gridMetrics.canvasW;
     this.canvas.height = this.gridMetrics.canvasH;
 
@@ -532,29 +558,23 @@ export class AmalgamationPipeline {
 
   private reallocateFbos(w: number, h: number): void {
     const gl = this.gl;
-    this.sourceFbo = this.destroyFramebuffer(this.sourceFbo);
-    this.pixelFbo = this.destroyFramebuffer(this.pixelFbo);
-    this.asciiFbo = this.destroyFramebuffer(this.asciiFbo);
-    this.preCrtFbo = this.destroyFramebuffer(this.preCrtFbo);
-    this.bloomHalfA = this.destroyFramebuffer(this.bloomHalfA);
-    this.bloomHalfB = this.destroyFramebuffer(this.bloomHalfB);
-    this.bloomQuarterA = this.destroyFramebuffer(this.bloomQuarterA);
-    this.bloomQuarterB = this.destroyFramebuffer(this.bloomQuarterB);
-
-    this.sourceFbo = this.createFramebuffer(w, h, true, gl.LINEAR);
-    this.pixelFbo = this.createFramebuffer(w, h, false, gl.NEAREST);
-    this.asciiFbo = this.createFramebuffer(w, h, false, gl.LINEAR);
-    this.preCrtFbo = this.createFramebuffer(w, h, true, gl.LINEAR);
+    this.destroyFbos();
 
     const hw = Math.max(1, Math.floor(w * 0.5));
     const hh = Math.max(1, Math.floor(h * 0.5));
     const qw = Math.max(1, Math.floor(w * 0.25));
     const qh = Math.max(1, Math.floor(h * 0.25));
 
-    this.bloomHalfA = this.createFramebuffer(hw, hh, true, gl.LINEAR);
-    this.bloomHalfB = this.createFramebuffer(hw, hh, true, gl.LINEAR);
-    this.bloomQuarterA = this.createFramebuffer(qw, qh, true, gl.LINEAR);
-    this.bloomQuarterB = this.createFramebuffer(qw, qh, true, gl.LINEAR);
+    this.fbos = {
+      source: this.createFramebuffer(w, h, true, gl.LINEAR),
+      pixel: this.createFramebuffer(w, h, false, gl.NEAREST),
+      ascii: this.createFramebuffer(w, h, false, gl.LINEAR),
+      preCrt: this.createFramebuffer(w, h, true, gl.LINEAR),
+      bloomHalfA: this.createFramebuffer(hw, hh, true, gl.LINEAR),
+      bloomHalfB: this.createFramebuffer(hw, hh, true, gl.LINEAR),
+      bloomQuarterA: this.createFramebuffer(qw, qh, true, gl.LINEAR),
+      bloomQuarterB: this.createFramebuffer(qw, qh, true, gl.LINEAR),
+    };
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   }
 
@@ -564,9 +584,17 @@ export class AmalgamationPipeline {
       return;
     }
 
+    const sizeChanged = this.pinnedTexCols !== cols || this.pinnedTexRows !== rows;
     const total = cols * rows * 4;
-    const charData = new Uint8Array(total);
-    const colorData = new Uint8Array(total);
+    if (sizeChanged || !this.pinnedCharBuf || !this.pinnedColorBuf) {
+      this.pinnedCharBuf = new Uint8Array(total);
+      this.pinnedColorBuf = new Uint8Array(total);
+    } else {
+      this.pinnedCharBuf.fill(0);
+      this.pinnedColorBuf.fill(0);
+    }
+    const charData = this.pinnedCharBuf;
+    const colorData = this.pinnedColorBuf;
 
     for (const cell of this.pinnedCells) {
       if (cell.col < 0 || cell.col >= cols || cell.row < 0 || cell.row >= rows) {
@@ -588,11 +616,16 @@ export class AmalgamationPipeline {
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
 
-    gl.bindTexture(gl.TEXTURE_2D, this.pinnedCharTex);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, cols, rows, 0, gl.RGBA, gl.UNSIGNED_BYTE, charData);
-
-    gl.bindTexture(gl.TEXTURE_2D, this.pinnedColorTex);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, cols, rows, 0, gl.RGBA, gl.UNSIGNED_BYTE, colorData);
+    const upload = (tex: WebGLTexture, data: Uint8Array) => {
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      if (sizeChanged) {
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, cols, rows, 0, gl.RGBA, gl.UNSIGNED_BYTE, data);
+      } else {
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, cols, rows, gl.RGBA, gl.UNSIGNED_BYTE, data);
+      }
+    };
+    upload(this.pinnedCharTex, charData);
+    upload(this.pinnedColorTex, colorData);
 
     this.pinnedTexCols = cols;
     this.pinnedTexRows = rows;
@@ -633,12 +666,14 @@ export class AmalgamationPipeline {
       }
     }
 
-    if (frameDurationMs !== undefined && frameDurationMs > 0) {
-      this.frameMsSmoothed = this.frameMsSmoothed * 0.9 + frameDurationMs * 0.1;
-      this.fpsSmoothed = 1000 / Math.max(0.5, this.frameMsSmoothed);
-    } else if (dt > 0) {
-      const ms = dt * 1000;
-      this.frameMsSmoothed = this.frameMsSmoothed * 0.9 + ms * 0.1;
+    const sampleMs =
+      frameDurationMs !== undefined && frameDurationMs > 0
+        ? frameDurationMs
+        : dt > 0
+          ? dt * 1000
+          : 0;
+    if (sampleMs > 0) {
+      this.frameMsSmoothed = this.frameMsSmoothed * 0.9 + sampleMs * 0.1;
       this.fpsSmoothed = 1000 / Math.max(0.5, this.frameMsSmoothed);
     }
 
@@ -647,18 +682,16 @@ export class AmalgamationPipeline {
     this.renderPasses();
   }
 
+  private getEffectiveBloomStrength(): number {
+    const isCrtView = this.spec.view === 'amalgamation' || this.spec.view === 'crt';
+    const bloomMult = isCrtView ? 1.0 : this.spec.view === 'ascii' ? 0.34 : 0.2;
+    return this.spec.crt.bloomStrength * bloomMult;
+  }
+
   private renderPasses(): void {
     const gl = this.gl;
-    if (
-      !this.sourceFbo ||
-      !this.pixelFbo ||
-      !this.asciiFbo ||
-      !this.preCrtFbo ||
-      !this.bloomHalfA ||
-      !this.bloomHalfB ||
-      !this.bloomQuarterA ||
-      !this.bloomQuarterB
-    ) {
+    const fbos = this.fbos;
+    if (!fbos) {
       return;
     }
 
@@ -670,34 +703,36 @@ export class AmalgamationPipeline {
     const h = this.gridMetrics.canvasH;
 
     // 1. Source Pass
-    this.renderSourcePass(w, h);
+    this.renderSourcePass(fbos, w, h);
 
     // 2. Macro-Pixel & Dither Pass
     if (this.spec.view === 'amalgamation' || this.spec.view === 'pixel') {
-      this.renderPixelPass(w, h);
+      this.renderPixelPass(fbos, w, h);
     }
 
     // 3. Dense ASCII Pass
     if (this.spec.view === 'amalgamation' || this.spec.view === 'ascii') {
-      this.renderAsciiPass(w, h);
+      this.renderAsciiPass(fbos, w, h);
     }
 
     // 4a. Amalgamation / View Mix + Pinned Cell Pass
-    this.renderMixPass(w, h);
+    this.renderMixPass(fbos, w, h);
 
     // 4b. Multi-scale Bloom Pass
-    this.renderBloomPasses();
+    const effectiveBloom = this.getEffectiveBloomStrength();
+    if (effectiveBloom > 0.001) {
+      this.renderBloomPasses(fbos);
+    }
 
     // 4c. Final CRT / Display Composite Pass
-    this.renderCrtPass(w, h);
+    this.renderCrtPass(fbos, w, h, effectiveBloom);
 
     gl.bindVertexArray(null);
   }
 
-  private renderSourcePass(w: number, h: number): void {
+  private renderSourcePass(fbos: PipelineFbos, w: number, h: number): void {
     const gl = this.gl;
-    const target = this.sourceFbo!;
-    gl.bindFramebuffer(gl.FRAMEBUFFER, target.fbo);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbos.source.fbo);
     gl.viewport(0, 0, w, h);
 
     const src = this.spec.source;
@@ -715,9 +750,17 @@ export class AmalgamationPipeline {
         this.pointerDown ? 1 : 0
       );
       this.set2f(p, 'u_pointerVel', this.pointerVelU, this.pointerVelV);
-      for (let i = 0; i < 4; i++) {
-        const r = this.ripples[i];
-        this.set4f(p, `u_ripples[${i}]`, r.u, r.v, r.age, r.strength);
+      const ripLoc = p.uniforms.get('u_ripples');
+      if (ripLoc) {
+        for (let i = 0; i < 4; i++) {
+          const r = this.ripples[i];
+          const base = i * 4;
+          this.rippleBuf[base] = r.u;
+          this.rippleBuf[base + 1] = r.v;
+          this.rippleBuf[base + 2] = r.age;
+          this.rippleBuf[base + 3] = r.strength;
+        }
+        gl.uniform4fv(ripLoc, this.rippleBuf);
       }
 
       this.set1f(p, 'u_speed', this.spec.flow.speed);
@@ -726,12 +769,12 @@ export class AmalgamationPipeline {
       this.set1f(p, 'u_sparkDensity', this.spec.flow.sparkDensity);
       this.set1f(p, 'u_pointerStrength', this.spec.flow.pointerStrength);
 
-      this.setHex3f(p, 'u_bg', this.spec.palette.background);
-      this.setHex3f(p, 'u_cyan', this.spec.palette.cyan);
-      this.setHex3f(p, 'u_mint', this.spec.palette.mint);
-      this.setHex3f(p, 'u_cobalt', this.spec.palette.cobalt);
-      this.setHex3f(p, 'u_violet', this.spec.palette.violet);
-      this.setHex3f(p, 'u_core', this.spec.palette.core);
+      this.set3f(p, 'u_bg', this.paletteRgb.background);
+      this.set3f(p, 'u_cyan', this.paletteRgb.cyan);
+      this.set3f(p, 'u_mint', this.paletteRgb.mint);
+      this.set3f(p, 'u_cobalt', this.paletteRgb.cobalt);
+      this.set3f(p, 'u_violet', this.paletteRgb.violet);
+      this.set3f(p, 'u_core', this.paletteRgb.core);
 
       gl.drawArrays(gl.TRIANGLES, 0, 3);
       return;
@@ -802,14 +845,14 @@ export class AmalgamationPipeline {
     }
   }
 
-  private renderPixelPass(w: number, h: number): void {
+  private renderPixelPass(fbos: PipelineFbos, w: number, h: number): void {
     const gl = this.gl;
     const p = this.pixelProgram;
-    gl.bindFramebuffer(gl.FRAMEBUFFER, this.pixelFbo!.fbo);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbos.pixel.fbo);
     gl.viewport(0, 0, w, h);
     gl.useProgram(p.program);
 
-    this.bindTex(p, 'u_sourceTex', 0, this.sourceFbo!.tex);
+    this.bindTex(p, 'u_sourceTex', 0, fbos.source.tex);
     this.set2f(p, 'u_resolution', w, h);
     this.set1f(p, 'u_dpr', this.dpr);
     this.set1f(p, 'u_time', this.simTime);
@@ -820,20 +863,20 @@ export class AmalgamationPipeline {
     this.set1i(p, 'u_colorSteps', this.spec.pixel.colorSteps);
     this.set1f(p, 'u_sparkIntensity', this.spec.pixel.sparkIntensity);
 
-    this.setHex3f(p, 'u_bg', this.spec.palette.background);
-    this.setHex3f(p, 'u_core', this.spec.palette.core);
+    this.set3f(p, 'u_bg', this.paletteRgb.background);
+    this.set3f(p, 'u_core', this.paletteRgb.core);
 
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
 
-  private renderAsciiPass(w: number, h: number): void {
+  private renderAsciiPass(fbos: PipelineFbos, w: number, h: number): void {
     const gl = this.gl;
     const p = this.asciiProgram;
-    gl.bindFramebuffer(gl.FRAMEBUFFER, this.asciiFbo!.fbo);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbos.ascii.fbo);
     gl.viewport(0, 0, w, h);
     gl.useProgram(p.program);
 
-    this.bindTex(p, 'u_sourceTex', 0, this.sourceFbo!.tex);
+    this.bindTex(p, 'u_sourceTex', 0, fbos.source.tex);
     this.bindTex(p, 'u_fontAtlasTex', 1, this.fontAtlasTex);
 
     this.set1f(p, 'u_cols', this.gridMetrics.cols);
@@ -851,24 +894,24 @@ export class AmalgamationPipeline {
     this.set1f(p, 'u_dustAmount', this.spec.ascii.dustAmount);
     this.set1f(p, 'u_colorMix', this.spec.ascii.colorMix);
 
-    this.setHex3f(p, 'u_bg', this.spec.palette.background);
-    this.setHex3f(p, 'u_asciiLow', this.spec.palette.asciiLow);
-    this.setHex3f(p, 'u_asciiHigh', this.spec.palette.asciiHigh);
-    this.setHex3f(p, 'u_core', this.spec.palette.core);
+    this.set3f(p, 'u_bg', this.paletteRgb.background);
+    this.set3f(p, 'u_asciiLow', this.paletteRgb.asciiLow);
+    this.set3f(p, 'u_asciiHigh', this.paletteRgb.asciiHigh);
+    this.set3f(p, 'u_core', this.paletteRgb.core);
 
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
 
-  private renderMixPass(w: number, h: number): void {
+  private renderMixPass(fbos: PipelineFbos, w: number, h: number): void {
     const gl = this.gl;
     const p = this.mixProgram;
-    gl.bindFramebuffer(gl.FRAMEBUFFER, this.preCrtFbo!.fbo);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbos.preCrt.fbo);
     gl.viewport(0, 0, w, h);
     gl.useProgram(p.program);
 
-    this.bindTex(p, 'u_sourceTex', 0, this.sourceFbo!.tex);
-    this.bindTex(p, 'u_pixelTex', 1, this.pixelFbo!.tex);
-    this.bindTex(p, 'u_asciiTex', 2, this.asciiFbo!.tex);
+    this.bindTex(p, 'u_sourceTex', 0, fbos.source.tex);
+    this.bindTex(p, 'u_pixelTex', 1, fbos.pixel.tex);
+    this.bindTex(p, 'u_asciiTex', 2, fbos.ascii.tex);
     this.bindTex(p, 'u_fontAtlasTex', 3, this.fontAtlasTex);
     this.bindTex(p, 'u_pinnedCharTex', 4, this.pinnedCharTex);
     this.bindTex(p, 'u_pinnedColorTex', 5, this.pinnedColorTex);
@@ -896,24 +939,24 @@ export class AmalgamationPipeline {
       this.pointerActive ? 1 : 0,
       this.pointerDown ? 1 : 0
     );
-    this.setHex3f(p, 'u_bg', this.spec.palette.background);
+    this.set3f(p, 'u_bg', this.paletteRgb.background);
 
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
 
-  private renderBloomPasses(): void {
+  private renderBloomPasses(fbos: PipelineFbos): void {
     const gl = this.gl;
-    const halfA = this.bloomHalfA!;
-    const halfB = this.bloomHalfB!;
-    const qA = this.bloomQuarterA!;
-    const qB = this.bloomQuarterB!;
+    const halfA = fbos.bloomHalfA;
+    const halfB = fbos.bloomHalfB;
+    const qA = fbos.bloomQuarterA;
+    const qB = fbos.bloomQuarterB;
 
     // Extract bright regions into halfA
     const ext = this.bloomExtractProgram;
     gl.bindFramebuffer(gl.FRAMEBUFFER, halfA.fbo);
     gl.viewport(0, 0, halfA.width, halfA.height);
     gl.useProgram(ext.program);
-    this.bindTex(ext, 'u_inputTex', 0, this.preCrtFbo!.tex);
+    this.bindTex(ext, 'u_inputTex', 0, fbos.preCrt.tex);
     this.set1f(ext, 'u_threshold', this.spec.crt.bloomThreshold);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
 
@@ -951,22 +994,26 @@ export class AmalgamationPipeline {
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
 
-  private renderCrtPass(w: number, h: number): void {
+  private renderCrtPass(
+    fbos: PipelineFbos,
+    w: number,
+    h: number,
+    effectiveBloom: number
+  ): void {
     const gl = this.gl;
     const p = this.crtProgram;
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, w, h);
     gl.useProgram(p.program);
 
-    this.bindTex(p, 'u_preCrtTex', 0, this.preCrtFbo!.tex);
-    this.bindTex(p, 'u_bloomTightTex', 1, this.bloomHalfA!.tex);
-    this.bindTex(p, 'u_bloomWideTex', 2, this.bloomQuarterA!.tex);
+    this.bindTex(p, 'u_preCrtTex', 0, fbos.preCrt.tex);
+    this.bindTex(p, 'u_bloomTightTex', 1, fbos.bloomHalfA.tex);
+    this.bindTex(p, 'u_bloomWideTex', 2, fbos.bloomQuarterA.tex);
 
     const isCrtView = this.spec.view === 'amalgamation' || this.spec.view === 'crt';
-    const bloomMult = isCrtView ? 1.0 : this.spec.view === 'ascii' ? 0.34 : 0.2;
 
     this.set2f(p, 'u_resolution', w, h);
-    this.set1f(p, 'u_bloomStrength', this.spec.crt.bloomStrength * bloomMult);
+    this.set1f(p, 'u_bloomStrength', effectiveBloom);
     this.set1f(p, 'u_scanlines', isCrtView ? this.spec.crt.scanlines : 0);
     this.set1f(p, 'u_phosphorMask', isCrtView ? this.spec.crt.phosphorMask : 0);
     this.set1f(p, 'u_chromaticAberration', isCrtView ? this.spec.crt.chromaticAberration : 0);
@@ -991,6 +1038,10 @@ export class AmalgamationPipeline {
   captureAsciiText(): string {
     this.assertAlive();
     this.resizeIfNeeded();
+    const fbos = this.fbos;
+    if (!fbos) {
+      throw new WebGLInitError('Framebuffers are not initialized');
+    }
 
     const w = this.gridMetrics.canvasW;
     const h = this.gridMetrics.canvasH;
@@ -1001,7 +1052,7 @@ export class AmalgamationPipeline {
     gl.bindVertexArray(this.vao);
     gl.disable(gl.DEPTH_TEST);
     gl.disable(gl.BLEND);
-    this.renderSourcePass(w, h);
+    this.renderSourcePass(fbos, w, h);
 
     const readbackTarget = this.createFramebuffer(cols, rows, false, gl.LINEAR);
     const pixels = new Uint8Array(cols * rows * 4);
@@ -1009,7 +1060,7 @@ export class AmalgamationPipeline {
       gl.bindFramebuffer(gl.FRAMEBUFFER, readbackTarget.fbo);
       gl.viewport(0, 0, cols, rows);
       gl.useProgram(this.copyProgram.program);
-      this.bindTex(this.copyProgram, 'u_inputTex', 0, this.sourceFbo!.tex);
+      this.bindTex(this.copyProgram, 'u_inputTex', 0, fbos.source.tex);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
       gl.pixelStorei(gl.PACK_ALIGNMENT, 1);
       gl.readPixels(0, 0, cols, rows, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
@@ -1127,11 +1178,9 @@ export class AmalgamationPipeline {
     if (loc) this.gl.uniform1i(loc, v);
   }
 
-  private setHex3f(p: CompiledProgram, name: string, hex: string): void {
+  private set3f(p: CompiledProgram, name: string, rgb: readonly [number, number, number]): void {
     const loc = p.uniforms.get(name);
-    if (!loc) return;
-    const [r, g, b] = hexToRgbFloat(hex);
-    this.gl.uniform3f(loc, r, g, b);
+    if (loc) this.gl.uniform3f(loc, rgb[0], rgb[1], rgb[2]);
   }
 
   private assertAlive(): void {
@@ -1150,29 +1199,26 @@ export class AmalgamationPipeline {
     this.canvas.removeEventListener('pointerleave', this.onPointerLeaveBound);
 
     const gl = this.gl;
-    this.sourceFbo = this.destroyFramebuffer(this.sourceFbo);
-    this.pixelFbo = this.destroyFramebuffer(this.pixelFbo);
-    this.asciiFbo = this.destroyFramebuffer(this.asciiFbo);
-    this.preCrtFbo = this.destroyFramebuffer(this.preCrtFbo);
-    this.bloomHalfA = this.destroyFramebuffer(this.bloomHalfA);
-    this.bloomHalfB = this.destroyFramebuffer(this.bloomHalfB);
-    this.bloomQuarterA = this.destroyFramebuffer(this.bloomQuarterA);
-    this.bloomQuarterB = this.destroyFramebuffer(this.bloomQuarterB);
+    this.destroyFbos();
 
     gl.deleteTexture(this.fontAtlasTex);
     gl.deleteTexture(this.mediaTex);
     gl.deleteTexture(this.pinnedCharTex);
     gl.deleteTexture(this.pinnedColorTex);
 
-    gl.deleteProgram(this.flowProgram.program);
-    gl.deleteProgram(this.textureSourceProgram.program);
-    gl.deleteProgram(this.pixelProgram.program);
-    gl.deleteProgram(this.asciiProgram.program);
-    gl.deleteProgram(this.mixProgram.program);
-    gl.deleteProgram(this.bloomExtractProgram.program);
-    gl.deleteProgram(this.bloomBlurProgram.program);
-    gl.deleteProgram(this.copyProgram.program);
-    gl.deleteProgram(this.crtProgram.program);
+    for (const compiled of [
+      this.flowProgram,
+      this.textureSourceProgram,
+      this.pixelProgram,
+      this.asciiProgram,
+      this.mixProgram,
+      this.bloomExtractProgram,
+      this.bloomBlurProgram,
+      this.copyProgram,
+      this.crtProgram,
+    ]) {
+      gl.deleteProgram(compiled.program);
+    }
     if (this.customGlslProgram) {
       gl.deleteProgram(this.customGlslProgram.program);
       this.customGlslProgram = null;
@@ -1184,5 +1230,3 @@ export class AmalgamationPipeline {
     }
   }
 }
-
-export { ATLAS_COLS, ATLAS_ROWS };

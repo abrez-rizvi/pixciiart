@@ -1,4 +1,3 @@
-export const ZOOM_THRESHOLD = 1.0;
 export const MIN_ZOOM = 0.08;
 export const MAX_ZOOM = 8.0;
 export const MIN_ASSET_SIZE = 160;
@@ -133,36 +132,33 @@ export function applyAssetResize(
     const aspect = origin.assetWidth / Math.max(1, origin.assetHeight);
     let w = right - left;
     let h = bottom - top;
+    const fitWidth = () => {
+      h = clamp(w / aspect, MIN_ASSET_SIZE, MAX_ASSET_SIZE);
+      w = clamp(h * aspect, MIN_ASSET_SIZE, MAX_ASSET_SIZE);
+    };
+    const fitHeight = () => {
+      w = clamp(h * aspect, MIN_ASSET_SIZE, MAX_ASSET_SIZE);
+      h = clamp(w / aspect, MIN_ASSET_SIZE, MAX_ASSET_SIZE);
+    };
 
     if ((movesW || movesE) && !(movesN || movesS)) {
-      h = clamp(w / aspect, MIN_ASSET_SIZE, MAX_ASSET_SIZE);
-      w = clamp(h * aspect, MIN_ASSET_SIZE, MAX_ASSET_SIZE);
+      fitWidth();
       top = origin.assetY - h * 0.5;
       bottom = origin.assetY + h * 0.5;
-      if (movesW) left = right0 - w;
-      else right = left0 + w;
     } else if ((movesN || movesS) && !(movesW || movesE)) {
-      w = clamp(h * aspect, MIN_ASSET_SIZE, MAX_ASSET_SIZE);
-      h = clamp(w / aspect, MIN_ASSET_SIZE, MAX_ASSET_SIZE);
+      fitHeight();
       left = origin.assetX - w * 0.5;
       right = origin.assetX + w * 0.5;
-      if (movesN) top = bottom0 - h;
-      else bottom = top0 + h;
+    } else if (Math.abs(w - origin.assetWidth) >= Math.abs(h - origin.assetHeight) * aspect) {
+      fitWidth();
     } else {
-      const dwAbs = Math.abs(w - origin.assetWidth);
-      const dhAbs = Math.abs(h - origin.assetHeight) * aspect;
-      if (dwAbs >= dhAbs) {
-        h = clamp(w / aspect, MIN_ASSET_SIZE, MAX_ASSET_SIZE);
-        w = clamp(h * aspect, MIN_ASSET_SIZE, MAX_ASSET_SIZE);
-      } else {
-        w = clamp(h * aspect, MIN_ASSET_SIZE, MAX_ASSET_SIZE);
-        h = clamp(w / aspect, MIN_ASSET_SIZE, MAX_ASSET_SIZE);
-      }
-      if (movesW) left = right0 - w;
-      else right = left0 + w;
-      if (movesN) top = bottom0 - h;
-      else bottom = top0 + h;
+      fitHeight();
     }
+
+    if (movesW) left = right0 - w;
+    else if (movesE) right = left0 + w;
+    if (movesN) top = bottom0 - h;
+    else if (movesS) bottom = top0 + h;
   }
 
   const nextWidth = Math.round(clamp(right - left, MIN_ASSET_SIZE, MAX_ASSET_SIZE));

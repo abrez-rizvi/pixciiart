@@ -63,9 +63,12 @@ void main() {
     sharp = texture(u_preCrtTex, uv).rgb;
   }
 
-  vec3 bloomTight = texture(u_bloomTightTex, uv).rgb;
-  vec3 bloomWide = texture(u_bloomWideTex, uv).rgb;
-  vec3 col = sharp + (bloomTight * 0.65 + bloomWide * 0.55) * u_bloomStrength;
+  vec3 col = sharp;
+  if (u_bloomStrength > 0.001) {
+    vec3 bloomTight = texture(u_bloomTightTex, uv).rgb;
+    vec3 bloomWide = texture(u_bloomWideTex, uv).rgb;
+    col += (bloomTight * 0.65 + bloomWide * 0.55) * u_bloomStrength;
+  }
 
   // Faint illuminated CRT glass phosphor floor in dark void regions
   if (u_phosphorFloor > 0.001) {

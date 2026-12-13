@@ -40,19 +40,19 @@ float sampleGlyph(int charIdx, vec2 localUv) {
 }
 
 void main() {
-  vec4 src = texture(u_sourceTex, v_uv);
-  vec4 pix = texture(u_pixelTex, v_uv);
-  vec4 asc = texture(u_asciiTex, v_uv);
-
-  vec3 color = src.rgb;
+  vec3 color;
 
   if (u_view == 1) {
-    color = asc.rgb;
+    color = texture(u_asciiTex, v_uv).rgb;
   } else if (u_view == 2) {
-    color = pix.rgb;
+    color = texture(u_pixelTex, v_uv).rgb;
   } else if (u_view == 3) {
-    color = src.rgb;
+    color = texture(u_sourceTex, v_uv).rgb;
   } else {
+    vec4 src = texture(u_sourceTex, v_uv);
+    vec4 pix = texture(u_pixelTex, v_uv);
+    vec4 asc = texture(u_asciiTex, v_uv);
+
     // Amalgamation: route outer body -> ASCII, midtone flanks & sparks -> Pixel, hot cores -> CRT ribbons
     vec3 srcRel = max(vec3(0.0), src.rgb - u_bg);
     vec3 ascRel = max(vec3(0.0), asc.rgb - u_bg);

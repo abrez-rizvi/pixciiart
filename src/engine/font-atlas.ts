@@ -191,29 +191,22 @@ export function createFontAtlasCanvas(
   const oversample = Math.max(2, Math.min(3, Math.ceil(dpr * 1.5)));
   const glyphH = Math.max(24, Math.round(cellHeightCss * oversample));
 
-  const probeCanvas = document.createElement('canvas');
-  const probeCtx = probeCanvas.getContext('2d');
-  if (!probeCtx) {
+  const canvas = document.createElement('canvas');
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
     throw new Error('Failed to create 2D canvas context for font atlas');
   }
 
   const fontSize = Math.round(glyphH * 0.82);
   const fontDecl = `600 ${fontSize}px ${fontFamily}`;
-  probeCtx.font = fontDecl;
-  const measuredW = probeCtx.measureText('M').width;
+  ctx.font = fontDecl;
+  const measuredW = ctx.measureText('M').width;
   const glyphAspect = Math.max(0.45, Math.min(0.85, measuredW / glyphH));
   const glyphW = Math.max(14, Math.round(glyphH * glyphAspect));
 
-  const canvas = document.createElement('canvas');
   canvas.width = ATLAS_COLS * glyphW;
   canvas.height = ATLAS_ROWS * glyphH;
 
-  const ctx = canvas.getContext('2d');
-  if (!ctx) {
-    throw new Error('Failed to acquire 2D canvas context for font atlas');
-  }
-
-  ctx.clearRect(0, 0, canvas.width, canvas.height);
   ctx.font = fontDecl;
   ctx.fillStyle = '#ffffff';
   ctx.textAlign = 'center';

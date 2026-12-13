@@ -78,6 +78,14 @@ export function createAmalgamationEngine(
     rafId = window.requestAnimationFrame(tick);
   };
 
+  const applySpec = (nextSpec: SceneSpec) => {
+    pipeline.updateSpec(nextSpec);
+    activeSpec = nextSpec;
+    if (!running) {
+      pipeline.step(0);
+    }
+  };
+
   // Render an initial frame immediately so zero-config boot shows live content right away
   pipeline.step(0);
 
@@ -124,32 +132,15 @@ export function createAmalgamationEngine(
     },
 
     update(partialSpec: PartialSceneSpec) {
-      const nextSpec = mergeAndValidateSpec(activeSpec, partialSpec);
-      pipeline.updateSpec(nextSpec);
-      activeSpec = nextSpec;
-      if (!running) {
-        pipeline.step(0);
-      }
+      applySpec(mergeAndValidateSpec(activeSpec, partialSpec));
     },
 
     setSource(source: SourceShorthand) {
-      const normalized = normalizeSourceInput(source);
-      const nextSpec = mergeAndValidateSpec(activeSpec, { source: normalized });
-      pipeline.updateSpec(nextSpec);
-      activeSpec = nextSpec;
-      if (!running) {
-        pipeline.step(0);
-      }
+      applySpec({ ...cloneSceneSpec(activeSpec), source: normalizeSourceInput(source) });
     },
 
     setView(view: ViewMode) {
-      const validView = validateViewMode(view);
-      const nextSpec = mergeAndValidateSpec(activeSpec, { view: validView });
-      pipeline.updateSpec(nextSpec);
-      activeSpec = nextSpec;
-      if (!running) {
-        pipeline.step(0);
-      }
+      applySpec({ ...cloneSceneSpec(activeSpec), view: validateViewMode(view) });
     },
 
     setCells(cells: PinnedCell[]) {

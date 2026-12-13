@@ -83,6 +83,8 @@ export function rgbaBufferToAsciiText(
   };
 
   const tStep = options.flickerRate > 0.01 ? Math.floor(options.time * options.flickerRate) : 0;
+  const flickerOffset = tStep * 0.13;
+  const dustOffset = Math.floor(tStep * 0.4) * 0.37 + 19.4;
   const lines: string[] = new Array(safeRows);
 
   for (let row = 0; row < safeRows; row++) {
@@ -93,7 +95,7 @@ export function rgbaBufferToAsciiText(
       const gy = sampleLum(col, row + 1) - sampleLum(col, row - 1);
       const gradMag = Math.hypot(gx, gy);
 
-      const cellNoise = hash21(col + tStep * 0.13, row + tStep * 0.13);
+      const cellNoise = hash21(col + flickerOffset, row + flickerOffset);
       const activeBody = smoothstep(0.055, 0.85, lumC);
       const density = clamp(
         activeBody + (cellNoise - 0.5) * options.flickerAmount * smoothstep(0.05, 0.5, lumC),
@@ -104,10 +106,7 @@ export function rgbaBufferToAsciiText(
       let ch = ' ';
       if (density < 0.065) {
         const dustProb = smoothstep(0.014, 0.075, lumC) * options.dustAmount * 0.34;
-        const dustHash = hash21(
-          col + Math.floor(tStep * 0.4) * 0.37 + 19.4,
-          row + Math.floor(tStep * 0.4) * 0.37 + 19.4
-        );
+        const dustHash = hash21(col + dustOffset, row + dustOffset);
         if (dustHash < dustProb) {
           ch = pickDustChar(dustHash * 31.7);
         }

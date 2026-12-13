@@ -109,7 +109,6 @@ void main() {
   float distFromSpine = n - (baseSpine + warpNoise * 0.35);
 
   vec3 accum = vec3(0.0);
-  float peakEnergy = 0.0;
 
   // Braided ribbon strands
   int count = clamp(u_ribbonCount, 1, 12);
@@ -152,7 +151,6 @@ void main() {
     accum += strandColor * energy;
     // White-hot core convergence without blowing out neighboring strands
     accum += u_core * pow(coreLine * clamp(surge * 0.78, 0.0, 1.2), 2.8) * 0.34;
-    peakEnergy += coreLine * surge;
   }
 
   // Broad turbulent structural envelope + fine contour tendrils (drives ASCII & Pixel terraces)

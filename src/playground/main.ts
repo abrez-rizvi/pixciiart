@@ -3,6 +3,7 @@ import {
   PartialSceneSpec,
   PinnedCell,
   PointerLensMode,
+  SceneSpec,
   ViewMode,
   createAmalgamationEngine,
 } from '../engine/index';
@@ -66,7 +67,7 @@ interface SliderConfig {
   min: number;
   max: number;
   step: number;
-  get: () => number;
+  get: (spec: SceneSpec) => number;
   apply: (value: number) => PartialSceneSpec;
   format?: (value: number) => string;
 }
@@ -232,9 +233,17 @@ function pushTextLine(
   }
 }
 
+let lastHudKey = '';
+
 function updatePinnedHud(): void {
   const m = engine.getMetrics();
   const spec = engine.getSpec();
+  const fpsStr = m.fps.toFixed(0).padStart(2, '0');
+  const ptrKey = hoverCell ? `${hoverCell.col},${hoverCell.row}` : '--,--';
+  const hudKey = `${spec.view}|${fpsStr}|${m.cols}x${m.rows}|${ptrKey}`;
+  if (hudKey === lastHudKey) return;
+  lastHudKey = hudKey;
+
   const cells: PinnedCell[] = [];
   const startCol = m.cols < 72 ? 1 : 2;
   const startRow = 1;
@@ -244,7 +253,7 @@ function updatePinnedHud(): void {
     cells,
     startCol,
     startRow + 1,
-    `FPS ${m.fps.toFixed(0).padStart(2, '0')} | ${m.cols}x${m.rows}`,
+    `FPS ${fpsStr} | ${m.cols}x${m.rows}`,
     '#66d8c8'
   );
   const ptrText = hoverCell ? `PTR ${hoverCell.col},${hoverCell.row}` : 'PTR --,--';
@@ -289,15 +298,21 @@ stageEl.addEventListener(
 // Panning (drag studio backdrop, or middle-mouse / Alt+drag anywhere)
 let panSession: { pointerId: number; lastX: number; lastY: number } | null = null;
 
-backdropEl.addEventListener('pointerdown', (e) => {
-  if (e.button !== 0 && e.button !== 1) return;
+stageEl.addEventListener('pointerdown', (e) => {
+  const target = e.target as HTMLElement | null;
+  if (target?.closest('.top-actions, .drawer, .view-bar, .zoom-bar, .resize-handle, .asset-header')) {
+    return;
+  }
+  const onBackdrop = e.target === backdropEl && (e.button === 0 || e.button === 1);
+  const modifierPan = e.button === 1 || (e.button === 0 && e.altKey);
+  if (!onBackdrop && !modifierPan) return;
   e.preventDefault();
   panSession = { pointerId: e.pointerId, lastX: e.clientX, lastY: e.clientY };
   stageEl.classList.add('panning');
-  backdropEl.setPointerCapture(e.pointerId);
+  stageEl.setPointerCapture(e.pointerId);
 });
 
-backdropEl.addEventListener('pointermove', (e) => {
+stageEl.addEventListener('pointermove', (e) => {
   if (!panSession || panSession.pointerId !== e.pointerId) return;
   const dx = e.clientX - panSession.lastX;
   const dy = e.clientY - panSession.lastY;
@@ -312,33 +327,6 @@ function endPan(e: PointerEvent): void {
   panSession = null;
   stageEl.classList.remove('panning');
 }
-backdropEl.addEventListener('pointerup', endPan);
-backdropEl.addEventListener('pointercancel', endPan);
-
-stageEl.addEventListener('pointerdown', (e) => {
-  if (e.button === 1 || (e.button === 0 && e.altKey)) {
-    const target = e.target as HTMLElement | null;
-    if (target?.closest('.top-actions, .drawer, .view-bar, .zoom-bar, .resize-handle, .asset-header')) {
-      return;
-    }
-    e.preventDefault();
-    panSession = { pointerId: e.pointerId, lastX: e.clientX, lastY: e.clientY };
-    stageEl.classList.add('panning');
-    stageEl.setPointerCapture(e.pointerId);
-  }
-});
-
-stageEl.addEventListener('pointermove', (e) => {
-  if (!panSession || panSession.pointerId !== e.pointerId) return;
-  if (e.target === backdropEl) return;
-  const dx = e.clientX - panSession.lastX;
-  const dy = e.clientY - panSession.lastY;
-  panSession.lastX = e.clientX;
-  panSession.lastY = e.clientY;
-  viewport = panViewport(viewport, dx, dy);
-  renderViewportChrome();
-});
-
 stageEl.addEventListener('pointerup', endPan);
 stageEl.addEventListener('pointercancel', endPan);
 
@@ -512,96 +500,31 @@ window.addEventListener('resize', () => {
   renderViewportChrome();
 });
 
+function runSafe(fn: () => void): void {
+  try {
+    clearError();
+    fn();
+  } catch (err) {
+    showError(err);
+  }
+}
+
 // Sliders & view controls
 const sliderConfigs: SliderConfig[] = [
-  {
-    key: 'flowSpeed',
-    label: 'Flow Speed',
-    min: 0,
-    max: 2.5,
-    step: 0.05,
-    get: () => engine.getSpec().flow.speed,
-    apply: (v) => ({ flow: { speed: v } }),
-  },
-  {
-    key: 'turbulence',
-    label: 'Turbulence',
-    min: 0.2,
-    max: 2.2,
-    step: 0.05,
-    get: () => engine.getSpec().flow.turbulence,
-    apply: (v) => ({ flow: { turbulence: v } }),
-  },
-  {
-    key: 'pixelSize',
-    label: 'Pixel Size',
-    min: 3,
-    max: 16,
-    step: 1,
-    get: () => engine.getSpec().pixel.pixelSize,
-    apply: (v) => ({ pixel: { pixelSize: v } }),
-    format: (v) => `${Math.round(v)}px`,
-  },
-  {
-    key: 'bayerDither',
-    label: 'Bayer Dither',
-    min: 0,
-    max: 1.4,
-    step: 0.05,
-    get: () => engine.getSpec().pixel.ditherStrength,
-    apply: (v) => ({ pixel: { ditherStrength: v } }),
-  },
-  {
-    key: 'asciiSize',
-    label: 'ASCII Size',
-    min: 7,
-    max: 20,
-    step: 1,
-    get: () => engine.getSpec().ascii.cellHeight,
-    apply: (v) => ({ ascii: { cellHeight: v } }),
-    format: (v) => `${Math.round(v)}px`,
-  },
-  {
-    key: 'asciiFlicker',
-    label: 'ASCII Flicker',
-    min: 0,
-    max: 0.5,
-    step: 0.02,
-    get: () => engine.getSpec().ascii.flickerAmount,
-    apply: (v) => ({ ascii: { flickerAmount: v } }),
-  },
-  {
-    key: 'bloom',
-    label: 'Bloom',
-    min: 0,
-    max: 1.8,
-    step: 0.05,
-    get: () => engine.getSpec().crt.bloomStrength,
-    apply: (v) => ({ crt: { bloomStrength: v } }),
-  },
-  {
-    key: 'scanlines',
-    label: 'Scanlines',
-    min: 0,
-    max: 1.0,
-    step: 0.05,
-    get: () => engine.getSpec().crt.scanlines,
-    apply: (v) => ({ crt: { scanlines: v } }),
-  },
-  {
-    key: 'curvature',
-    label: 'Curvature',
-    min: 0,
-    max: 0.2,
-    step: 0.005,
-    get: () => engine.getSpec().crt.curvature,
-    apply: (v) => ({ crt: { curvature: v } }),
-    format: (v) => v.toFixed(3),
-  },
+  { key: 'flowSpeed', label: 'Flow Speed', min: 0, max: 2.5, step: 0.05, get: (s) => s.flow.speed, apply: (v) => ({ flow: { speed: v } }) },
+  { key: 'turbulence', label: 'Turbulence', min: 0.2, max: 2.2, step: 0.05, get: (s) => s.flow.turbulence, apply: (v) => ({ flow: { turbulence: v } }) },
+  { key: 'pixelSize', label: 'Pixel Size', min: 3, max: 16, step: 1, get: (s) => s.pixel.pixelSize, apply: (v) => ({ pixel: { pixelSize: v } }), format: (v) => `${Math.round(v)}px` },
+  { key: 'bayerDither', label: 'Bayer Dither', min: 0, max: 1.4, step: 0.05, get: (s) => s.pixel.ditherStrength, apply: (v) => ({ pixel: { ditherStrength: v } }) },
+  { key: 'asciiSize', label: 'ASCII Size', min: 7, max: 20, step: 1, get: (s) => s.ascii.cellHeight, apply: (v) => ({ ascii: { cellHeight: v } }), format: (v) => `${Math.round(v)}px` },
+  { key: 'asciiFlicker', label: 'ASCII Flicker', min: 0, max: 0.5, step: 0.02, get: (s) => s.ascii.flickerAmount, apply: (v) => ({ ascii: { flickerAmount: v } }) },
+  { key: 'bloom', label: 'Bloom', min: 0, max: 1.8, step: 0.05, get: (s) => s.crt.bloomStrength, apply: (v) => ({ crt: { bloomStrength: v } }) },
+  { key: 'scanlines', label: 'Scanlines', min: 0, max: 1.0, step: 0.05, get: (s) => s.crt.scanlines, apply: (v) => ({ crt: { scanlines: v } }) },
+  { key: 'curvature', label: 'Curvature', min: 0, max: 0.2, step: 0.005, get: (s) => s.crt.curvature, apply: (v) => ({ crt: { curvature: v } }), format: (v) => v.toFixed(3) },
 ];
 
-const sliderSyncCallbacks: Array<() => void> = [];
+const sliderSyncCallbacks: Array<(spec: SceneSpec) => void> = [];
 const controlElements = new Map<ControlKey, HTMLElement>([['pointerLens', lensControlEl]]);
+const initialSpec = engine.getSpec();
 
 for (const cfg of sliderConfigs) {
   const wrap = document.createElement('label');
@@ -624,23 +547,24 @@ for (const cfg of sliderConfigs) {
   input.max = String(cfg.max);
   input.step = String(cfg.step);
 
-  const sync = () => {
-    const val = cfg.get();
+  const formatVal = (v: number) => (cfg.format ? cfg.format(v) : v.toFixed(2));
+  const sync = (spec: SceneSpec) => {
+    const val = cfg.get(spec);
     input.value = String(val);
-    valEl.textContent = cfg.format ? cfg.format(val) : val.toFixed(2);
+    valEl.textContent = formatVal(val);
   };
-  sync();
+  sync(initialSpec);
   sliderSyncCallbacks.push(sync);
 
   input.addEventListener('input', () => {
-    try {
-      clearError();
+    runSafe(() => {
       const num = Number(input.value);
       engine.update(cfg.apply(num));
-      valEl.textContent = cfg.format ? cfg.format(num) : num.toFixed(2);
-    } catch (err) {
-      showError(err);
-    }
+      valEl.textContent = formatVal(num);
+      if (cfg.key === 'asciiSize') {
+        updatePinnedHud();
+      }
+    });
   });
 
   head.append(labelEl, valEl);
@@ -648,25 +572,34 @@ for (const cfg of sliderConfigs) {
   slidersHost.append(wrap);
 }
 
-function syncControlVisibility(): void {
-  const relevant = getRelevantControls(engine.getSpec().view, currentSourceKind);
+function syncControlVisibility(view = engine.getSpec().view): void {
+  const relevant = getRelevantControls(view, currentSourceKind);
   for (const [key, el] of controlElements) {
     el.hidden = !relevant.has(key);
   }
 }
 
 function setActiveView(view: ViewMode): void {
-  try {
-    clearError();
+  runSafe(() => {
     engine.setView(view);
     for (const btn of viewButtons) {
       btn.classList.toggle('active', btn.dataset.view === view);
     }
-    syncControlVisibility();
+    syncControlVisibility(view);
     updatePinnedHud();
-  } catch (err) {
-    showError(err);
-  }
+  });
+}
+
+function setSourceKind(kind: SourceKind): void {
+  runSafe(() => {
+    engine.setSource(
+      kind === 'flow' ? 'flowRibbons' : { type: 'glsl', fragmentShader: CUSTOM_GLSL_DEMO }
+    );
+    currentSourceKind = kind;
+    srcFlowBtn.classList.toggle('active', kind === 'flow');
+    srcGlslBtn.classList.toggle('active', kind === 'glsl');
+    syncControlVisibility();
+  });
 }
 
 for (const btn of viewButtons) {
@@ -697,43 +630,16 @@ toggleDrawerBtn.addEventListener('click', () => {
 });
 
 lensSelect.addEventListener('change', () => {
-  try {
-    clearError();
+  runSafe(() => {
     engine.update({ routing: { lensMode: lensSelect.value as PointerLensMode } });
-  } catch (err) {
-    showError(err);
-  }
+  });
 });
 
-srcFlowBtn.addEventListener('click', () => {
-  try {
-    clearError();
-    engine.setSource('flowRibbons');
-    currentSourceKind = 'flow';
-    srcFlowBtn.classList.add('active');
-    srcGlslBtn.classList.remove('active');
-    syncControlVisibility();
-  } catch (err) {
-    showError(err);
-  }
-});
-
-srcGlslBtn.addEventListener('click', () => {
-  try {
-    clearError();
-    engine.setSource({ type: 'glsl', fragmentShader: CUSTOM_GLSL_DEMO });
-    currentSourceKind = 'glsl';
-    srcGlslBtn.classList.add('active');
-    srcFlowBtn.classList.remove('active');
-    syncControlVisibility();
-  } catch (err) {
-    showError(err);
-  }
-});
+srcFlowBtn.addEventListener('click', () => setSourceKind('flow'));
+srcGlslBtn.addEventListener('click', () => setSourceKind('glsl'));
 
 resetBtn.addEventListener('click', () => {
-  try {
-    clearError();
+  runSafe(() => {
     const activeView = engine.getSpec().view;
     const { source, view: _defaultView, ...rest } = DEFAULT_SCENE_SPEC;
     engine.update({
@@ -741,16 +647,15 @@ resetBtn.addEventListener('click', () => {
       source: currentSourceKind === 'flow' ? source : { type: 'glsl', fragmentShader: CUSTOM_GLSL_DEMO },
       ...rest,
     });
+    const nextSpec = engine.getSpec();
     lensSelect.value = DEFAULT_SCENE_SPEC.routing.lensMode;
     for (const btn of viewButtons) {
       btn.classList.toggle('active', btn.dataset.view === activeView);
     }
-    for (const sync of sliderSyncCallbacks) sync();
-    syncControlVisibility();
+    for (const sync of sliderSyncCallbacks) sync(nextSpec);
+    syncControlVisibility(activeView);
     updatePinnedHud();
-  } catch (err) {
-    showError(err);
-  }
+  });
 });
 
 canvas.addEventListener('pointermove', (e) => {
@@ -759,7 +664,9 @@ canvas.addEventListener('pointermove', (e) => {
   if (rect.width <= 0 || rect.height <= 0) return;
   const localX = ((e.clientX - rect.left) / rect.width) * (canvas.clientWidth || rect.width);
   const localY = ((e.clientY - rect.top) / rect.height) * (canvas.clientHeight || rect.height);
-  hoverCell = engine.screenToCell(localX, localY);
+  const nextCell = engine.screenToCell(localX, localY);
+  if (hoverCell && hoverCell.col === nextCell.col && hoverCell.row === nextCell.row) return;
+  hoverCell = nextCell;
   updatePinnedHud();
 });
 
@@ -891,6 +798,8 @@ exportWebmBtn.addEventListener('click', async () => {
   }
 });
 
-syncControlVisibility();
+syncControlVisibility(initialSpec.view);
 updatePinnedHud();
-window.setInterval(updatePinnedHud, 250);
+window.setInterval(() => {
+  if (isPlaying) updatePinnedHud();
+}, 250);

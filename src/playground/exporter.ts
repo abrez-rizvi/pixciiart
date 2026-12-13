@@ -55,7 +55,6 @@ export async function exportCleanPng(
 ): Promise<PngExportResult> {
   const { canvas, engine } = createExportInstance(liveEngine, width, height);
   try {
-    engine.step(0);
     const blob = await new Promise<Blob>((resolve, reject) => {
       canvas.toBlob((out) => {
         if (!out || out.size === 0) {
@@ -79,7 +78,6 @@ export function exportCleanAsciiTxt(
 ): AsciiExportResult {
   const { engine } = createExportInstance(liveEngine, width, height);
   try {
-    engine.step(0);
     const text = engine.captureAsciiText();
     const { cols, rows } = engine.getMetrics();
     const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
@@ -111,7 +109,6 @@ export function startCleanWebmExport(
     throw new Error('HTMLCanvasElement.captureStream() is unavailable in this browser');
   }
 
-  engine.step(0);
   const stream = canvas.captureStream(30);
   const pixels = width * height;
   const videoBitsPerSecond = Math.max(2_500_000, Math.min(12_000_000, Math.round(pixels * 5.5)));
@@ -120,8 +117,18 @@ export function startCleanWebmExport(
   const chunks: BlobPart[] = [];
   let rafId = 0;
   let stopped = false;
+  let cleanedUp = false;
   let lastNow = performance.now();
   const startedAt = lastNow;
+
+  const cleanup = () => {
+    if (cleanedUp) return;
+    cleanedUp = true;
+    for (const track of stream.getTracks()) {
+      track.stop();
+    }
+    engine.destroy();
+  };
 
   const stopRecording = () => {
     if (stopped) return;
@@ -151,6 +158,7 @@ export function startCleanWebmExport(
 
     recorder.onerror = () => {
       stopRecording();
+      cleanup();
       reject(new Error('WebM recording failed in MediaRecorder'));
     };
 
@@ -165,10 +173,7 @@ export function startCleanWebmExport(
         const filename = buildExportFilename(liveEngine.getSpec().view, width, height, 'webm');
         resolve({ blob, filename, width, height, durationMs: elapsed });
       } finally {
-        for (const track of stream.getTracks()) {
-          track.stop();
-        }
-        engine.destroy();
+        cleanup();
       }
     };
 
@@ -191,10 +196,7 @@ export function startCleanWebmExport(
       recorder.start(250);
       rafId = window.requestAnimationFrame(pump);
     } catch (err) {
-      for (const track of stream.getTracks()) {
-        track.stop();
-      }
-      engine.destroy();
+      cleanup();
       reject(err);
     }
   });

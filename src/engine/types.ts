@@ -275,23 +275,21 @@ function isMediaElement(value: unknown): value is MediaElementSource {
 
 const HEX_COLOR_RE = /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
 
+function fail(path: string, message: string, expected: string, received: unknown): never {
+  throw new SpecValidationError([{ path, message, expected, received }]);
+}
+
 export function parseHexColor(hex: string): [number, number, number] {
   if (typeof hex !== 'string' || !HEX_COLOR_RE.test(hex)) {
-    throw new SpecValidationError([
-      {
-        path: 'color',
-        message: 'invalid hex color string',
-        expected: '#rgb or #rrggbb hex string',
-        received: hex,
-      },
-    ]);
+    fail('color', 'invalid hex color string', '#rgb or #rrggbb hex string', hex);
   }
   const raw = hex.slice(1);
   if (raw.length === 3) {
-    const r = parseInt(raw[0] + raw[0], 16);
-    const g = parseInt(raw[1] + raw[1], 16);
-    const b = parseInt(raw[2] + raw[2], 16);
-    return [r, g, b];
+    return [
+      parseInt(raw[0] + raw[0], 16),
+      parseInt(raw[1] + raw[1], 16),
+      parseInt(raw[2] + raw[2], 16),
+    ];
   }
   return [
     parseInt(raw.slice(0, 2), 16),
@@ -316,55 +314,34 @@ export function parseCellColor(color?: CellColorInput): [number, number, number,
   if (Array.isArray(color) && (color.length === 3 || color.length === 4)) {
     for (let i = 0; i < color.length; i++) {
       if (!isFiniteNumber(color[i])) {
-        throw new SpecValidationError([
-          {
-            path: `color[${i}]`,
-            message: 'color channel must be a finite number',
-            expected: 'finite number in [0, 1] or [0, 255]',
-            received: color[i],
-          },
-        ]);
+        fail(
+          `color[${i}]`,
+          'color channel must be a finite number',
+          'finite number in [0, 1] or [0, 255]',
+          color[i]
+        );
       }
     }
     const maxRgb = Math.max(color[0], color[1], color[2]);
     const useUnitScale = maxRgb <= 1 && color.every((c) => c >= 0 && c <= 1);
-    const toByte = (v: number) => {
-      const scaled = useUnitScale ? v * 255 : v;
-      return Math.max(0, Math.min(255, Math.round(scaled)));
-    };
-    const r = toByte(color[0]);
-    const g = toByte(color[1]);
-    const b = toByte(color[2]);
+    const toByte = (v: number) =>
+      Math.max(0, Math.min(255, Math.round(useUnitScale ? v * 255 : v)));
     const a =
       color.length === 4
         ? color[3] <= 1 && color[3] >= 0
           ? Math.round(color[3] * 255)
           : Math.max(0, Math.min(255, Math.round(color[3])))
         : 255;
-    return [r, g, b, a];
+    return [toByte(color[0]), toByte(color[1]), toByte(color[2]), a];
   }
-  throw new SpecValidationError([
-    {
-      path: 'color',
-      message: 'invalid cell color',
-      expected: 'hex string or [r, g, b] / [r, g, b, a] tuple',
-      received: color,
-    },
-  ]);
+  fail('color', 'invalid cell color', 'hex string or [r, g, b] / [r, g, b, a] tuple', color);
 }
 
 export function validateViewMode(view: unknown): ViewMode {
   if (typeof view === 'string' && (VIEW_MODES as readonly string[]).includes(view)) {
     return view as ViewMode;
   }
-  throw new SpecValidationError([
-    {
-      path: 'view',
-      message: 'unsupported view mode',
-      expected: VIEW_MODES.join(' | '),
-      received: view,
-    },
-  ]);
+  fail('view', 'unsupported view mode', VIEW_MODES.join(' | '), view);
 }
 
 export function normalizeSourceInput(input: unknown): SourceInput {
@@ -375,14 +352,12 @@ export function normalizeSourceInput(input: unknown): SourceInput {
     return { type: 'media', element: input, flipY: true };
   }
   if (!isPlainObject(input)) {
-    throw new SpecValidationError([
-      {
-        path: 'source',
-        message: 'source must be a SourceInput object, "flowRibbons", or media element',
-        expected: 'SourceInput | "flowRibbons" | HTMLCanvasElement | ImageBitmap | HTMLVideoElement',
-        received: input,
-      },
-    ]);
+    fail(
+      'source',
+      'source must be a SourceInput object, "flowRibbons", or media element',
+      'SourceInput | "flowRibbons" | HTMLCanvasElement | ImageBitmap | HTMLVideoElement',
+      input
+    );
   }
 
   const issues: ValidationIssue[] = [];
@@ -477,15 +452,75 @@ export function normalizeSourceInput(input: unknown): SourceInput {
     };
   }
 
-  throw new SpecValidationError([
-    {
-      path: 'source.type',
-      message: 'unsupported source type',
-      expected: '"builtin" | "glsl" | "media"',
-      received: type,
-    },
-  ]);
+  fail('source.type', 'unsupported source type', '"builtin" | "glsl" | "media"', type);
 }
+
+type NumRule = readonly [min: number, max: number, integer?: boolean];
+
+const FLOW_NUM_RULES: Record<keyof FlowSpec, NumRule> = {
+  speed: [0, 5],
+  turbulence: [0, 3],
+  ribbonCount: [1, 12, true],
+  sparkDensity: [0, 3],
+  pointerStrength: [0, 3],
+};
+
+const PALETTE_KEYS: readonly (keyof PaletteSpec)[] = [
+  'background',
+  'cyan',
+  'mint',
+  'cobalt',
+  'violet',
+  'core',
+  'asciiLow',
+  'asciiHigh',
+];
+
+const ROUTING_NUM_RULES: Record<Exclude<keyof RoutingSpec, 'lensMode'>, NumRule> = {
+  asciiMin: [0, 0.9],
+  pixelMin: [0, 0.95],
+  pixelMax: [0.05, 1.5],
+  crtMin: [0.1, 1.5],
+  asciiStrength: [0, 2.5],
+  pixelStrength: [0, 2.5],
+  crtStrength: [0, 2.5],
+  lensRadius: [0.02, 0.6],
+};
+
+const PIXEL_NUM_RULES: Record<Exclude<keyof PixelSpec, 'ditherMatrix'>, NumRule> = {
+  pixelSize: [2, 32],
+  ditherStrength: [0, 1.5],
+  colorSteps: [2, 16, true],
+  sparkIntensity: [0, 2.5],
+};
+
+const ASCII_NUM_RULES: Record<Exclude<keyof AsciiSpec, 'fontFamily' | 'ramp'>, NumRule> = {
+  cellHeight: [6, 36],
+  edgeThreshold: [0.02, 1],
+  flickerRate: [0, 30],
+  flickerAmount: [0, 1],
+  dustAmount: [0, 1.5],
+  colorMix: [0, 1],
+};
+
+const CRT_NUM_RULES: Record<keyof CrtSpec, NumRule> = {
+  bloomStrength: [0, 2.5],
+  bloomThreshold: [0.05, 1.5],
+  scanlines: [0, 1.5],
+  phosphorMask: [0, 1],
+  chromaticAberration: [0, 2],
+  curvature: [0, 0.35],
+  vignette: [0, 1.5],
+  bezel: [0, 1.5],
+  phosphorFloor: [0, 0.25],
+};
+
+const SPEC_KEYS = ['view', 'source', 'flow', 'palette', 'routing', 'pixel', 'ascii', 'crt'] as const;
+const FLOW_KEYS = Object.keys(FLOW_NUM_RULES);
+const ROUTING_KEYS = [...Object.keys(ROUTING_NUM_RULES), 'lensMode'];
+const PIXEL_KEYS = [...Object.keys(PIXEL_NUM_RULES), 'ditherMatrix'];
+const ASCII_KEYS = [...Object.keys(ASCII_NUM_RULES), 'fontFamily', 'ramp'];
+const CRT_KEYS = Object.keys(CRT_NUM_RULES);
 
 function checkAllowedKeys(
   obj: Record<string, unknown>,
@@ -493,9 +528,8 @@ function checkAllowedKeys(
   prefix: string,
   issues: ValidationIssue[]
 ): void {
-  const allowedSet = new Set(allowed);
   for (const key of Object.keys(obj)) {
-    if (!allowedSet.has(key)) {
+    if (!allowed.includes(key)) {
       issues.push({
         path: `${prefix}.${key}`,
         message: 'unknown property',
@@ -510,11 +544,9 @@ function readNum(
   obj: Record<string, unknown>,
   key: string,
   fallback: number,
-  min: number,
-  max: number,
+  [min, max, integer = false]: NumRule,
   prefix: string,
-  issues: ValidationIssue[],
-  integer = false
+  issues: ValidationIssue[]
 ): number {
   const val = obj[key];
   if (val === undefined) return fallback;
@@ -548,25 +580,36 @@ function readNum(
   return val;
 }
 
-function readHex(
-  obj: Record<string, unknown>,
-  key: string,
-  fallback: string,
+function readNumMap<K extends string>(
+  raw: Record<string, unknown>,
+  target: Record<K, number>,
+  rules: Record<K, NumRule>,
   prefix: string,
   issues: ValidationIssue[]
-): string {
-  const val = obj[key];
-  if (val === undefined) return fallback;
-  if (typeof val !== 'string' || !HEX_COLOR_RE.test(val)) {
-    issues.push({
-      path: `${prefix}.${key}`,
-      message: 'invalid hex color',
-      expected: '#rgb or #rrggbb',
-      received: val,
-    });
-    return fallback;
+): void {
+  for (const key of Object.keys(rules) as K[]) {
+    target[key] = readNum(raw, key, target[key], rules[key], prefix, issues);
   }
-  return val;
+}
+
+function validateSection<T extends object>(
+  raw: unknown,
+  base: T,
+  section: string,
+  expected: string,
+  allowedKeys: readonly string[],
+  issues: ValidationIssue[],
+  apply: (obj: Record<string, unknown>, next: T) => void
+): T {
+  const next = { ...base };
+  if (raw === undefined) return next;
+  if (!isPlainObject(raw)) {
+    issues.push({ path: section, message: 'must be a plain object', expected, received: raw });
+    return next;
+  }
+  checkAllowedKeys(raw, allowedKeys, section, issues);
+  apply(raw, next);
+  return next;
 }
 
 function cloneSource(source: SourceInput): SourceInput {
@@ -586,11 +629,7 @@ function cloneSource(source: SourceInput): SourceInput {
         : {}),
     };
   }
-  return {
-    type: 'media',
-    element: source.element,
-    flipY: source.flipY,
-  };
+  return { type: 'media', element: source.element, flipY: source.flipY };
 }
 
 export function cloneSceneSpec(spec: SceneSpec): SceneSpec {
@@ -611,23 +650,11 @@ export function mergeAndValidateSpec(base: SceneSpec, partial?: unknown): SceneS
     return cloneSceneSpec(base);
   }
   if (!isPlainObject(partial)) {
-    throw new SpecValidationError([
-      {
-        path: 'spec',
-        message: 'scene specification must be a plain object',
-        expected: 'PartialSceneSpec object',
-        received: partial,
-      },
-    ]);
+    fail('spec', 'scene specification must be a plain object', 'PartialSceneSpec object', partial);
   }
 
   const issues: ValidationIssue[] = [];
-  checkAllowedKeys(
-    partial,
-    ['view', 'source', 'flow', 'palette', 'routing', 'pixel', 'ascii', 'crt'],
-    'spec',
-    issues
-  );
+  checkAllowedKeys(partial, SPEC_KEYS, 'spec', issues);
 
   let nextView = base.view;
   if (partial.view !== undefined) {
@@ -635,6 +662,7 @@ export function mergeAndValidateSpec(base: SceneSpec, partial?: unknown): SceneS
       nextView = validateViewMode(partial.view);
     } catch (err) {
       if (err instanceof SpecValidationError) issues.push(...err.issues);
+      else throw err;
     }
   }
 
@@ -644,385 +672,155 @@ export function mergeAndValidateSpec(base: SceneSpec, partial?: unknown): SceneS
       nextSource = normalizeSourceInput(partial.source);
     } catch (err) {
       if (err instanceof SpecValidationError) issues.push(...err.issues);
+      else throw err;
     }
   }
 
-  // Flow
-  const nextFlow: FlowSpec = { ...base.flow };
-  if (partial.flow !== undefined) {
-    if (!isPlainObject(partial.flow)) {
-      issues.push({
-        path: 'flow',
-        message: 'must be a plain object',
-        expected: 'Partial<FlowSpec>',
-        received: partial.flow,
-      });
-    } else {
-      checkAllowedKeys(
-        partial.flow,
-        ['speed', 'turbulence', 'ribbonCount', 'sparkDensity', 'pointerStrength'],
-        'flow',
-        issues
-      );
-      nextFlow.speed = readNum(partial.flow, 'speed', base.flow.speed, 0, 5, 'flow', issues);
-      nextFlow.turbulence = readNum(
-        partial.flow,
-        'turbulence',
-        base.flow.turbulence,
-        0,
-        3,
-        'flow',
-        issues
-      );
-      nextFlow.ribbonCount = readNum(
-        partial.flow,
-        'ribbonCount',
-        base.flow.ribbonCount,
-        1,
-        12,
-        'flow',
-        issues,
-        true
-      );
-      nextFlow.sparkDensity = readNum(
-        partial.flow,
-        'sparkDensity',
-        base.flow.sparkDensity,
-        0,
-        3,
-        'flow',
-        issues
-      );
-      nextFlow.pointerStrength = readNum(
-        partial.flow,
-        'pointerStrength',
-        base.flow.pointerStrength,
-        0,
-        3,
-        'flow',
-        issues
-      );
-    }
-  }
+  const nextFlow = validateSection(
+    partial.flow,
+    base.flow,
+    'flow',
+    'Partial<FlowSpec>',
+    FLOW_KEYS,
+    issues,
+    (obj, next) => readNumMap(obj, next, FLOW_NUM_RULES, 'flow', issues)
+  );
 
-  // Palette
-  const nextPalette: PaletteSpec = { ...base.palette };
-  if (partial.palette !== undefined) {
-    if (!isPlainObject(partial.palette)) {
-      issues.push({
-        path: 'palette',
-        message: 'must be a plain object',
-        expected: 'Partial<PaletteSpec>',
-        received: partial.palette,
-      });
-    } else {
-      checkAllowedKeys(
-        partial.palette,
-        ['background', 'cyan', 'mint', 'cobalt', 'violet', 'core', 'asciiLow', 'asciiHigh'],
-        'palette',
-        issues
-      );
-      nextPalette.background = readHex(
-        partial.palette,
-        'background',
-        base.palette.background,
-        'palette',
-        issues
-      );
-      nextPalette.cyan = readHex(partial.palette, 'cyan', base.palette.cyan, 'palette', issues);
-      nextPalette.mint = readHex(partial.palette, 'mint', base.palette.mint, 'palette', issues);
-      nextPalette.cobalt = readHex(
-        partial.palette,
-        'cobalt',
-        base.palette.cobalt,
-        'palette',
-        issues
-      );
-      nextPalette.violet = readHex(
-        partial.palette,
-        'violet',
-        base.palette.violet,
-        'palette',
-        issues
-      );
-      nextPalette.core = readHex(partial.palette, 'core', base.palette.core, 'palette', issues);
-      nextPalette.asciiLow = readHex(
-        partial.palette,
-        'asciiLow',
-        base.palette.asciiLow,
-        'palette',
-        issues
-      );
-      nextPalette.asciiHigh = readHex(
-        partial.palette,
-        'asciiHigh',
-        base.palette.asciiHigh,
-        'palette',
-        issues
-      );
+  const nextPalette = validateSection(
+    partial.palette,
+    base.palette,
+    'palette',
+    'Partial<PaletteSpec>',
+    PALETTE_KEYS,
+    issues,
+    (obj, next) => {
+      for (const key of PALETTE_KEYS) {
+        const val = obj[key];
+        if (val === undefined) continue;
+        if (typeof val !== 'string' || !HEX_COLOR_RE.test(val)) {
+          issues.push({
+            path: `palette.${key}`,
+            message: 'invalid hex color',
+            expected: '#rgb or #rrggbb',
+            received: val,
+          });
+        } else {
+          next[key] = val;
+        }
+      }
     }
-  }
+  );
 
-  // Routing
-  const nextRouting: RoutingSpec = { ...base.routing };
-  if (partial.routing !== undefined) {
-    if (!isPlainObject(partial.routing)) {
-      issues.push({
-        path: 'routing',
-        message: 'must be a plain object',
-        expected: 'Partial<RoutingSpec>',
-        received: partial.routing,
-      });
-    } else {
-      checkAllowedKeys(
-        partial.routing,
-        [
-          'asciiMin',
-          'pixelMin',
-          'pixelMax',
-          'crtMin',
-          'asciiStrength',
-          'pixelStrength',
-          'crtStrength',
-          'lensMode',
-          'lensRadius',
-        ],
+  const nextRouting = validateSection(
+    partial.routing,
+    base.routing,
+    'routing',
+    'Partial<RoutingSpec>',
+    ROUTING_KEYS,
+    issues,
+    (obj, next) => {
+      readNumMap(
+        obj,
+        next as unknown as Record<Exclude<keyof RoutingSpec, 'lensMode'>, number>,
+        ROUTING_NUM_RULES,
         'routing',
         issues
       );
-      nextRouting.asciiMin = readNum(
-        partial.routing,
-        'asciiMin',
-        base.routing.asciiMin,
-        0,
-        0.9,
-        'routing',
-        issues
-      );
-      nextRouting.pixelMin = readNum(
-        partial.routing,
-        'pixelMin',
-        base.routing.pixelMin,
-        0,
-        0.95,
-        'routing',
-        issues
-      );
-      nextRouting.pixelMax = readNum(
-        partial.routing,
-        'pixelMax',
-        base.routing.pixelMax,
-        0.05,
-        1.5,
-        'routing',
-        issues
-      );
-      nextRouting.crtMin = readNum(
-        partial.routing,
-        'crtMin',
-        base.routing.crtMin,
-        0.1,
-        1.5,
-        'routing',
-        issues
-      );
-      nextRouting.asciiStrength = readNum(
-        partial.routing,
-        'asciiStrength',
-        base.routing.asciiStrength,
-        0,
-        2.5,
-        'routing',
-        issues
-      );
-      nextRouting.pixelStrength = readNum(
-        partial.routing,
-        'pixelStrength',
-        base.routing.pixelStrength,
-        0,
-        2.5,
-        'routing',
-        issues
-      );
-      nextRouting.crtStrength = readNum(
-        partial.routing,
-        'crtStrength',
-        base.routing.crtStrength,
-        0,
-        2.5,
-        'routing',
-        issues
-      );
-      if (partial.routing.lensMode !== undefined) {
+      if (obj.lensMode !== undefined) {
         if (
-          typeof partial.routing.lensMode === 'string' &&
-          (LENS_MODES as readonly string[]).includes(partial.routing.lensMode)
+          typeof obj.lensMode === 'string' &&
+          (LENS_MODES as readonly string[]).includes(obj.lensMode)
         ) {
-          nextRouting.lensMode = partial.routing.lensMode as PointerLensMode;
+          next.lensMode = obj.lensMode as PointerLensMode;
         } else {
           issues.push({
             path: 'routing.lensMode',
             message: 'unsupported pointer lens mode',
             expected: LENS_MODES.join(' | '),
-            received: partial.routing.lensMode,
+            received: obj.lensMode,
           });
         }
       }
-      nextRouting.lensRadius = readNum(
-        partial.routing,
-        'lensRadius',
-        base.routing.lensRadius,
-        0.02,
-        0.6,
-        'routing',
-        issues
-      );
-      if (nextRouting.pixelMin >= nextRouting.pixelMax) {
+      if (next.pixelMin >= next.pixelMax) {
         issues.push({
           path: 'routing.pixelMin',
           message: 'pixelMin must be strictly less than pixelMax',
-          expected: `< ${nextRouting.pixelMax}`,
-          received: nextRouting.pixelMin,
+          expected: `< ${next.pixelMax}`,
+          received: next.pixelMin,
         });
       }
     }
-  }
+  );
 
-  // Pixel
-  const nextPixel: PixelSpec = { ...base.pixel };
-  if (partial.pixel !== undefined) {
-    if (!isPlainObject(partial.pixel)) {
-      issues.push({
-        path: 'pixel',
-        message: 'must be a plain object',
-        expected: 'Partial<PixelSpec>',
-        received: partial.pixel,
-      });
-    } else {
-      checkAllowedKeys(
-        partial.pixel,
-        ['pixelSize', 'ditherStrength', 'ditherMatrix', 'colorSteps', 'sparkIntensity'],
+  const nextPixel = validateSection(
+    partial.pixel,
+    base.pixel,
+    'pixel',
+    'Partial<PixelSpec>',
+    PIXEL_KEYS,
+    issues,
+    (obj, next) => {
+      readNumMap(
+        obj,
+        next as unknown as Record<Exclude<keyof PixelSpec, 'ditherMatrix'>, number>,
+        PIXEL_NUM_RULES,
         'pixel',
         issues
       );
-      nextPixel.pixelSize = readNum(
-        partial.pixel,
-        'pixelSize',
-        base.pixel.pixelSize,
-        2,
-        32,
-        'pixel',
-        issues
-      );
-      nextPixel.ditherStrength = readNum(
-        partial.pixel,
-        'ditherStrength',
-        base.pixel.ditherStrength,
-        0,
-        1.5,
-        'pixel',
-        issues
-      );
-      if (partial.pixel.ditherMatrix !== undefined) {
-        if (partial.pixel.ditherMatrix === 2 || partial.pixel.ditherMatrix === 4) {
-          nextPixel.ditherMatrix = partial.pixel.ditherMatrix;
+      if (obj.ditherMatrix !== undefined) {
+        if (obj.ditherMatrix === 2 || obj.ditherMatrix === 4) {
+          next.ditherMatrix = obj.ditherMatrix;
         } else {
           issues.push({
             path: 'pixel.ditherMatrix',
             message: 'ditherMatrix must be 2 or 4',
             expected: '2 | 4',
-            received: partial.pixel.ditherMatrix,
+            received: obj.ditherMatrix,
           });
         }
       }
-      nextPixel.colorSteps = readNum(
-        partial.pixel,
-        'colorSteps',
-        base.pixel.colorSteps,
-        2,
-        16,
-        'pixel',
-        issues,
-        true
-      );
-      nextPixel.sparkIntensity = readNum(
-        partial.pixel,
-        'sparkIntensity',
-        base.pixel.sparkIntensity,
-        0,
-        2.5,
-        'pixel',
-        issues
-      );
     }
-  }
+  );
 
-  // Ascii
-  const nextAscii: AsciiSpec = { ...base.ascii };
-  if (partial.ascii !== undefined) {
-    if (!isPlainObject(partial.ascii)) {
-      issues.push({
-        path: 'ascii',
-        message: 'must be a plain object',
-        expected: 'Partial<AsciiSpec>',
-        received: partial.ascii,
-      });
-    } else {
-      checkAllowedKeys(
-        partial.ascii,
-        [
-          'cellHeight',
-          'fontFamily',
-          'ramp',
-          'edgeThreshold',
-          'flickerRate',
-          'flickerAmount',
-          'dustAmount',
-          'colorMix',
-        ],
+  const nextAscii = validateSection(
+    partial.ascii,
+    base.ascii,
+    'ascii',
+    'Partial<AsciiSpec>',
+    ASCII_KEYS,
+    issues,
+    (obj, next) => {
+      readNumMap(
+        obj,
+        next as unknown as Record<Exclude<keyof AsciiSpec, 'fontFamily' | 'ramp'>, number>,
+        ASCII_NUM_RULES,
         'ascii',
         issues
       );
-      nextAscii.cellHeight = readNum(
-        partial.ascii,
-        'cellHeight',
-        base.ascii.cellHeight,
-        6,
-        36,
-        'ascii',
-        issues
-      );
-      if (partial.ascii.fontFamily !== undefined) {
-        if (
-          typeof partial.ascii.fontFamily !== 'string' ||
-          partial.ascii.fontFamily.trim().length === 0
-        ) {
+      if (obj.fontFamily !== undefined) {
+        if (typeof obj.fontFamily !== 'string' || obj.fontFamily.trim().length === 0) {
           issues.push({
             path: 'ascii.fontFamily',
             message: 'fontFamily must be a non-empty string',
             expected: 'non-empty CSS font-family string',
-            received: partial.ascii.fontFamily,
+            received: obj.fontFamily,
           });
         } else {
-          nextAscii.fontFamily = partial.ascii.fontFamily;
+          next.fontFamily = obj.fontFamily;
         }
       }
-      if (partial.ascii.ramp !== undefined) {
-        if (
-          typeof partial.ascii.ramp !== 'string' ||
-          partial.ascii.ramp.length < 2 ||
-          partial.ascii.ramp.length > 32
-        ) {
+      if (obj.ramp !== undefined) {
+        if (typeof obj.ramp !== 'string' || obj.ramp.length < 2 || obj.ramp.length > 32) {
           issues.push({
             path: 'ascii.ramp',
             message: 'ramp must be 2..32 printable ASCII characters',
             expected: 'string of length 2..32',
-            received: partial.ascii.ramp,
+            received: obj.ramp,
           });
         } else {
           let badChar = false;
-          for (let i = 0; i < partial.ascii.ramp.length; i++) {
-            const code = partial.ascii.ramp.charCodeAt(i);
+          for (let i = 0; i < obj.ramp.length; i++) {
+            const code = obj.ramp.charCodeAt(i);
             if (code < 32 || code > 126) {
               badChar = true;
               break;
@@ -1033,163 +831,25 @@ export function mergeAndValidateSpec(base: SceneSpec, partial?: unknown): SceneS
               path: 'ascii.ramp',
               message: 'ramp characters must be printable ASCII (32..126)',
               expected: 'printable ASCII string',
-              received: partial.ascii.ramp,
+              received: obj.ramp,
             });
           } else {
-            nextAscii.ramp = partial.ascii.ramp;
+            next.ramp = obj.ramp;
           }
         }
       }
-      nextAscii.edgeThreshold = readNum(
-        partial.ascii,
-        'edgeThreshold',
-        base.ascii.edgeThreshold,
-        0.02,
-        1,
-        'ascii',
-        issues
-      );
-      nextAscii.flickerRate = readNum(
-        partial.ascii,
-        'flickerRate',
-        base.ascii.flickerRate,
-        0,
-        30,
-        'ascii',
-        issues
-      );
-      nextAscii.flickerAmount = readNum(
-        partial.ascii,
-        'flickerAmount',
-        base.ascii.flickerAmount,
-        0,
-        1,
-        'ascii',
-        issues
-      );
-      nextAscii.dustAmount = readNum(
-        partial.ascii,
-        'dustAmount',
-        base.ascii.dustAmount,
-        0,
-        1.5,
-        'ascii',
-        issues
-      );
-      nextAscii.colorMix = readNum(
-        partial.ascii,
-        'colorMix',
-        base.ascii.colorMix,
-        0,
-        1,
-        'ascii',
-        issues
-      );
     }
-  }
+  );
 
-  // CRT
-  const nextCrt: CrtSpec = { ...base.crt };
-  if (partial.crt !== undefined) {
-    if (!isPlainObject(partial.crt)) {
-      issues.push({
-        path: 'crt',
-        message: 'must be a plain object',
-        expected: 'Partial<CrtSpec>',
-        received: partial.crt,
-      });
-    } else {
-      checkAllowedKeys(
-        partial.crt,
-        [
-          'bloomStrength',
-          'bloomThreshold',
-          'scanlines',
-          'phosphorMask',
-          'chromaticAberration',
-          'curvature',
-          'vignette',
-          'bezel',
-          'phosphorFloor',
-        ],
-        'crt',
-        issues
-      );
-      nextCrt.bloomStrength = readNum(
-        partial.crt,
-        'bloomStrength',
-        base.crt.bloomStrength,
-        0,
-        2.5,
-        'crt',
-        issues
-      );
-      nextCrt.bloomThreshold = readNum(
-        partial.crt,
-        'bloomThreshold',
-        base.crt.bloomThreshold,
-        0.05,
-        1.5,
-        'crt',
-        issues
-      );
-      nextCrt.scanlines = readNum(
-        partial.crt,
-        'scanlines',
-        base.crt.scanlines,
-        0,
-        1.5,
-        'crt',
-        issues
-      );
-      nextCrt.phosphorMask = readNum(
-        partial.crt,
-        'phosphorMask',
-        base.crt.phosphorMask,
-        0,
-        1,
-        'crt',
-        issues
-      );
-      nextCrt.chromaticAberration = readNum(
-        partial.crt,
-        'chromaticAberration',
-        base.crt.chromaticAberration,
-        0,
-        2,
-        'crt',
-        issues
-      );
-      nextCrt.curvature = readNum(
-        partial.crt,
-        'curvature',
-        base.crt.curvature,
-        0,
-        0.35,
-        'crt',
-        issues
-      );
-      nextCrt.vignette = readNum(
-        partial.crt,
-        'vignette',
-        base.crt.vignette,
-        0,
-        1.5,
-        'crt',
-        issues
-      );
-      nextCrt.bezel = readNum(partial.crt, 'bezel', base.crt.bezel, 0, 1.5, 'crt', issues);
-      nextCrt.phosphorFloor = readNum(
-        partial.crt,
-        'phosphorFloor',
-        base.crt.phosphorFloor,
-        0,
-        0.25,
-        'crt',
-        issues
-      );
-    }
-  }
+  const nextCrt = validateSection(
+    partial.crt,
+    base.crt,
+    'crt',
+    'Partial<CrtSpec>',
+    CRT_KEYS,
+    issues,
+    (obj, next) => readNumMap(obj, next, CRT_NUM_RULES, 'crt', issues)
+  );
 
   if (issues.length > 0) {
     throw new SpecValidationError(issues);
@@ -1209,14 +869,7 @@ export function mergeAndValidateSpec(base: SceneSpec, partial?: unknown): SceneS
 
 export function validatePinnedCells(cells: unknown): NormalizedPinnedCell[] {
   if (!Array.isArray(cells)) {
-    throw new SpecValidationError([
-      {
-        path: 'cells',
-        message: 'setCells expects an array of PinnedCell entries',
-        expected: 'PinnedCell[]',
-        received: cells,
-      },
-    ]);
+    fail('cells', 'setCells expects an array of PinnedCell entries', 'PinnedCell[]', cells);
   }
   const issues: ValidationIssue[] = [];
   const normalized: NormalizedPinnedCell[] = [];
@@ -1267,6 +920,8 @@ export function validatePinnedCells(cells: unknown): NormalizedPinnedCell[] {
           for (const sub of err.issues) {
             issues.push({ ...sub, path: `${prefix}.${sub.path}` });
           }
+        } else {
+          throw err;
         }
       }
     }

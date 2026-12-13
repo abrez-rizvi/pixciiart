@@ -20,6 +20,21 @@ const WEBM_MIME_CANDIDATES = [
   'video/webm',
 ] as const;
 
+function assertExportDim(label: string, value: unknown): number {
+  if (
+    typeof value !== 'number' ||
+    !Number.isFinite(value) ||
+    !Number.isInteger(value) ||
+    value < MIN_EXPORT_DIM ||
+    value > MAX_EXPORT_DIM
+  ) {
+    throw new Error(
+      `Export ${label} must be an integer between ${MIN_EXPORT_DIM} and ${MAX_EXPORT_DIM}`
+    );
+  }
+  return value;
+}
+
 export function resolveExportDimensions(
   preset: ExportSizePreset,
   assetWidth: number,
@@ -37,28 +52,10 @@ export function resolveExportDimensions(
     return { ...PRESET_DIMENSIONS[preset] };
   }
 
-  if (
-    typeof customWidth !== 'number' ||
-    !Number.isFinite(customWidth) ||
-    !Number.isInteger(customWidth) ||
-    customWidth < MIN_EXPORT_DIM ||
-    customWidth > MAX_EXPORT_DIM
-  ) {
-    throw new Error(`Export width must be an integer between ${MIN_EXPORT_DIM} and ${MAX_EXPORT_DIM}`);
-  }
-  if (
-    typeof customHeight !== 'number' ||
-    !Number.isFinite(customHeight) ||
-    !Number.isInteger(customHeight) ||
-    customHeight < MIN_EXPORT_DIM ||
-    customHeight > MAX_EXPORT_DIM
-  ) {
-    throw new Error(
-      `Export height must be an integer between ${MIN_EXPORT_DIM} and ${MAX_EXPORT_DIM}`
-    );
-  }
-
-  return { width: customWidth, height: customHeight };
+  return {
+    width: assertExportDim('width', customWidth),
+    height: assertExportDim('height', customHeight),
+  };
 }
 
 export function buildExportFilename(

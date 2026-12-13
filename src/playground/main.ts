@@ -1,5 +1,12 @@
+import { getAllDesigns, getDefaultDesign, getDesignById } from '../designs/registry';
 import {
-  DEFAULT_SCENE_SPEC,
+  DesignDefinition,
+  buildDesignSpec,
+  clampParamValues,
+  getDefaultParamValues,
+} from '../designs/types';
+import {
+  AmalgamationEngine,
   PartialSceneSpec,
   PinnedCell,
   PointerLensMode,
@@ -7,19 +14,22 @@ import {
   ViewMode,
   createAmalgamationEngine,
 } from '../engine/index';
-import { ControlKey, SourceKind, getRelevantControls } from './controls';
+import { ControlKey, getRelevantControls } from './controls';
 import { ExportSizePreset, resolveExportDimensions } from './export-utils';
 import {
+  ExportHooks,
   WebmExportSession,
   exportCleanAsciiTxt,
   exportCleanPng,
   startCleanWebmExport,
   triggerBlobDownload,
 } from './exporter';
+import { parsePreviewParams } from './preview-params';
 import {
   ResizeHandle,
   ViewportState,
   applyAssetResize,
+  applyFixedAssetSize,
   createInitialViewport,
   getAssetScreenRect,
   isCanvasMode,
@@ -30,36 +40,6 @@ import {
   syncViewportResize,
   zoomAtPoint,
 } from './viewport';
-
-const CUSTOM_GLSL_DEMO = `#version 300 es
-precision highp float;
-
-in vec2 v_uv;
-out vec4 fragColor;
-
-uniform float u_time;
-uniform vec2 u_resolution;
-uniform vec4 u_pointer;
-
-void main() {
-  float aspect = u_resolution.x / max(1.0, u_resolution.y);
-  vec2 p = vec2((v_uv.x - 0.5) * aspect, v_uv.y - 0.5);
-  vec2 ptr = vec2((u_pointer.x - 0.5) * aspect, u_pointer.y - 0.5);
-
-  float dPtr = length(p - ptr);
-  float wave = sin(length(p) * 18.0 - u_time * 3.1 + sin(atan(p.y, p.x) * 4.0 + u_time));
-  float ring = exp(-abs(length(p) - 0.28 - 0.04 * sin(u_time * 1.6)) * 16.0);
-  float ptrPulse = u_pointer.z * exp(-dPtr * dPtr * 26.0) * 0.85;
-
-  float energy = clamp(0.45 * smoothstep(-0.2, 0.9, wave) * exp(-length(p) * 1.4) + ring * 0.9 + ptrPulse, 0.0, 1.0);
-  vec3 col = vec3(0.012, 0.027, 0.047)
-    + vec3(0.12, 0.88, 1.0) * pow(energy, 1.1)
-    + vec3(0.75, 0.32, 1.0) * max(0.0, sin(p.x * 5.0 + u_time)) * energy * 0.45
-    + vec3(0.94, 1.0, 1.0) * pow(energy, 3.0) * 0.7;
-
-  fragColor = vec4(col, energy);
-}
-`;
 
 interface SliderConfig {
   key: ControlKey;
@@ -88,11 +68,18 @@ const errorBanner = document.getElementById('error-banner') as HTMLDivElement;
 const togglePlayBtn = document.getElementById('toggle-play') as HTMLButtonElement;
 const toggleDrawerBtn = document.getElementById('toggle-drawer') as HTMLButtonElement;
 const drawerEl = document.getElementById('controls-drawer') as HTMLElement;
+const designPrevBtn = document.getElementById('design-prev') as HTMLButtonElement;
+const designNextBtn = document.getElementById('design-next') as HTMLButtonElement;
+const designMenuBtn = document.getElementById('design-menu-btn') as HTMLButtonElement;
+const designCurrentNameEl = document.getElementById('design-current-name') as HTMLSpanElement;
+const designCurrentIdxEl = document.getElementById('design-current-idx') as HTMLSpanElement;
+const designMenuEl = document.getElementById('design-menu') as HTMLDivElement;
+const designListEl = document.getElementById('design-list') as HTMLDivElement;
+const designDescEl = document.getElementById('design-desc') as HTMLDivElement;
+const designParamsHost = document.getElementById('design-params-host') as HTMLDivElement;
 const slidersHost = document.getElementById('sliders-host') as HTMLDivElement;
 const lensControlEl = document.getElementById('lens-control') as HTMLLabelElement;
 const lensSelect = document.getElementById('lens-mode') as HTMLSelectElement;
-const srcFlowBtn = document.getElementById('src-flow') as HTMLButtonElement;
-const srcGlslBtn = document.getElementById('src-glsl') as HTMLButtonElement;
 const resetBtn = document.getElementById('reset-spec') as HTMLButtonElement;
 const exportSizePresetEl = document.getElementById('export-size-preset') as HTMLSelectElement;
 const exportSizePreviewEl = document.getElementById('export-size-preview') as HTMLSpanElement;
@@ -211,15 +198,155 @@ function syncExportSizeReadout(): void {
   }
 }
 
+const designs = getAllDesigns();
+const urlPreview = parsePreviewParams(window.location.search);
+const bootNotices = [...urlPreview.warnings];
+
+let activeDesign: DesignDefinition = (() => {
+  if (urlPreview.designId) {
+    const found = getDesignById(urlPreview.designId);
+    if (found) return found;
+    bootNotices.push(`Unknown design "${urlPreview.designId}", loaded default design.`);
+  }
+  return getDefaultDesign();
+})();
+
+const designMenuButtons = new Map<string, HTMLButtonElement>();
+const designChipButtons = new Map<string, HTMLButtonElement>();
+
+function setDesignMenuOpen(open: boolean): void {
+  designMenuEl.hidden = !open;
+  designMenuBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+}
+
+function syncDesignSelectionUi(): void {
+  const idx = Math.max(0, designs.findIndex((d) => d.id === activeDesign.id));
+  designCurrentNameEl.textContent = activeDesign.name;
+  designCurrentIdxEl.textContent = `${idx + 1}/${designs.length}`;
+  designDescEl.textContent = activeDesign.description;
+  for (const [id, btn] of designMenuButtons) {
+    btn.classList.toggle('active', id === activeDesign.id);
+  }
+  for (const [id, btn] of designChipButtons) {
+    btn.classList.toggle('active', id === activeDesign.id);
+  }
+}
+
+for (const design of designs) {
+  const menuItem = document.createElement('button');
+  menuItem.type = 'button';
+  menuItem.role = 'menuitem';
+  menuItem.className = 'design-menu-item';
+  menuItem.dataset.designId = design.id;
+
+  const titleSpan = document.createElement('span');
+  titleSpan.textContent = design.name;
+  const tagSpan = document.createElement('span');
+  tagSpan.className = 'design-kind-tag';
+  tagSpan.textContent =
+    design.badge ?? (design.kind === 'canvas' ? '2D' : design.kind.toUpperCase());
+  menuItem.append(titleSpan, tagSpan);
+  menuItem.addEventListener('click', () => {
+    setDesignMenuOpen(false);
+    selectDesign(design);
+  });
+  designMenuEl.append(menuItem);
+  designMenuButtons.set(design.id, menuItem);
+
+  const chip = document.createElement('button');
+  chip.type = 'button';
+  chip.className = 'chip-btn';
+  chip.dataset.designId = design.id;
+  chip.textContent = design.name;
+  chip.title = design.description;
+  chip.addEventListener('click', () => selectDesign(design));
+  designListEl.append(chip);
+  designChipButtons.set(design.id, chip);
+}
+syncDesignSelectionUi();
+
+let activeParams = clampParamValues(activeDesign, urlPreview.params);
+const hudEnabled = urlPreview.hud;
+const canvas2dSource = document.createElement('canvas');
+const canvas2dCtx = canvas2dSource.getContext('2d');
+let sizeFromDesignDefault = false;
+
+if (urlPreview.width !== undefined || urlPreview.height !== undefined) {
+  const { width: vw, height: vh } = getViewportSize();
+  viewport = applyFixedAssetSize(
+    viewport,
+    urlPreview.width ?? vw,
+    urlPreview.height ?? vh,
+    vw,
+    vh
+  );
+} else if (activeDesign.defaultSize) {
+  const { width: vw, height: vh } = getViewportSize();
+  viewport = applyFixedAssetSize(
+    viewport,
+    activeDesign.defaultSize.width,
+    activeDesign.defaultSize.height,
+    vw,
+    vh
+  );
+  sizeFromDesignDefault = true;
+}
+
 // Ensure initial layout dimensions exist before initializing WebGL2 FBOs
 renderViewportChrome();
 
-const engine = createAmalgamationEngine(canvas);
-engine.start();
+const initialSpec = buildDesignSpec(activeDesign, activeParams, {
+  viewOverride: urlPreview.view,
+  mediaCanvas: canvas2dSource,
+});
 
-let isPlaying = true;
+let engine: AmalgamationEngine | null = null;
+const liveEngine = createAmalgamationEngine(canvas, initialSpec, {
+  initialTime: urlPreview.time,
+  onBeforeRender: (info) => {
+    if (activeDesign.kind !== 'canvas' || !activeDesign.renderCanvas || !canvas2dCtx) return;
+    if (canvas2dSource.width !== info.width || canvas2dSource.height !== info.height) {
+      canvas2dSource.width = info.width;
+      canvas2dSource.height = info.height;
+    }
+    const palette = engine ? engine.getSpec().palette : initialSpec.palette;
+    activeDesign.renderCanvas({
+      ctx: canvas2dCtx,
+      width: info.width,
+      height: info.height,
+      time: info.time,
+      dt: info.dt,
+      pointer: info.pointer,
+      params: activeParams,
+      palette,
+    });
+  },
+});
+engine = liveEngine;
+
+let isPlaying = urlPreview.autoplay ?? true;
+
+function setPlayState(playing: boolean): void {
+  isPlaying = playing;
+  if (playing) {
+    liveEngine.start();
+    togglePlayBtn.textContent = 'Pause';
+    togglePlayBtn.setAttribute('aria-pressed', 'true');
+  } else {
+    liveEngine.stop();
+    togglePlayBtn.textContent = 'Play';
+    togglePlayBtn.setAttribute('aria-pressed', 'false');
+  }
+}
+
+setPlayState(isPlaying);
+
+if (urlPreview.controlsOpen) {
+  drawerEl.hidden = false;
+  toggleDrawerBtn.setAttribute('aria-expanded', 'true');
+}
+
 let hoverCell: { col: number; row: number } | null = null;
-let currentSourceKind: SourceKind = 'flow';
 
 function pushTextLine(
   out: PinnedCell[],
@@ -236,11 +363,30 @@ function pushTextLine(
 let lastHudKey = '';
 
 function updatePinnedHud(): void {
-  const m = engine.getMetrics();
-  const spec = engine.getSpec();
+  if (!hudEnabled) {
+    if (lastHudKey !== '__off__') {
+      lastHudKey = '__off__';
+      liveEngine.setCells([]);
+    }
+    return;
+  }
+
+  const m = liveEngine.getMetrics();
+  const spec = liveEngine.getSpec();
+
+  if (activeDesign.pinnedCells) {
+    const customCells = activeDesign.pinnedCells(m, spec);
+    const customKey = JSON.stringify(customCells);
+    if (customKey !== lastHudKey) {
+      lastHudKey = customKey;
+      liveEngine.setCells(customCells);
+    }
+    return;
+  }
+
   const fpsStr = m.fps.toFixed(0).padStart(2, '0');
   const ptrKey = hoverCell ? `${hoverCell.col},${hoverCell.row}` : '--,--';
-  const hudKey = `${spec.view}|${fpsStr}|${m.cols}x${m.rows}|${ptrKey}`;
+  const hudKey = `${activeDesign.id}|${spec.view}|${fpsStr}|${m.cols}x${m.rows}|${ptrKey}`;
   if (hudKey === lastHudKey) return;
   lastHudKey = hudKey;
 
@@ -270,7 +416,7 @@ function updatePinnedHud(): void {
     }
   }
 
-  engine.setCells(cells);
+  liveEngine.setCells(cells);
 }
 
 function applyZoom(factorOrTarget: number, isAbsolute: boolean, screenX?: number, screenY?: number): void {
@@ -287,7 +433,7 @@ stageEl.addEventListener(
   'wheel',
   (e) => {
     const target = e.target as HTMLElement | null;
-    if (target?.closest('#controls-drawer')) return;
+    if (target?.closest('#controls-drawer, #design-menu')) return;
     e.preventDefault();
     const scaleStep = Math.exp(-e.deltaY * 0.0018);
     applyZoom(scaleStep, false, e.clientX, e.clientY);
@@ -300,7 +446,7 @@ let panSession: { pointerId: number; lastX: number; lastY: number } | null = nul
 
 stageEl.addEventListener('pointerdown', (e) => {
   const target = e.target as HTMLElement | null;
-  if (target?.closest('.top-actions, .drawer, .view-bar, .zoom-bar, .resize-handle, .asset-header')) {
+  if (target?.closest('.design-bar, .design-menu, .top-actions, .drawer, .view-bar, .zoom-bar, .resize-handle, .asset-header')) {
     return;
   }
   const onBackdrop = e.target === backdropEl && (e.button === 0 || e.button === 1);
@@ -346,6 +492,7 @@ for (const el of handleEls) {
     if (!handle) return;
     e.preventDefault();
     e.stopPropagation();
+    sizeFromDesignDefault = false;
     resizeSession = {
       pointerId: e.pointerId,
       handle,
@@ -384,6 +531,7 @@ assetHeaderEl.addEventListener('pointerdown', (e) => {
   if (e.button !== 0) return;
   e.preventDefault();
   e.stopPropagation();
+  sizeFromDesignDefault = false;
   moveSession = { pointerId: e.pointerId, lastX: e.clientX, lastY: e.clientY };
   assetHeaderEl.setPointerCapture(e.pointerId);
 });
@@ -408,6 +556,7 @@ assetHeaderEl.addEventListener('pointercancel', endMove);
 
 assetFitBtn.addEventListener('click', (e) => {
   e.stopPropagation();
+  sizeFromDesignDefault = false;
   const { width, height } = getViewportSize();
   viewport = resetAssetToViewport(viewport, width, height);
   renderViewportChrome();
@@ -422,7 +571,7 @@ stageEl.addEventListener(
   'touchstart',
   (e) => {
     const target = e.target as HTMLElement | null;
-    if (target?.closest('.top-actions, .drawer, .view-bar, .zoom-bar, .resize-handle, .asset-header')) {
+    if (target?.closest('.design-bar, .design-menu, .top-actions, .drawer, .view-bar, .zoom-bar, .resize-handle, .asset-header')) {
       return;
     }
     for (let i = 0; i < e.changedTouches.length; i++) {
@@ -517,6 +666,7 @@ const sliderConfigs: SliderConfig[] = [
   { key: 'bayerDither', label: 'Bayer Dither', min: 0, max: 1.4, step: 0.05, get: (s) => s.pixel.ditherStrength, apply: (v) => ({ pixel: { ditherStrength: v } }) },
   { key: 'asciiSize', label: 'ASCII Size', min: 7, max: 20, step: 1, get: (s) => s.ascii.cellHeight, apply: (v) => ({ ascii: { cellHeight: v } }), format: (v) => `${Math.round(v)}px` },
   { key: 'asciiFlicker', label: 'ASCII Flicker', min: 0, max: 0.5, step: 0.02, get: (s) => s.ascii.flickerAmount, apply: (v) => ({ ascii: { flickerAmount: v } }) },
+  { key: 'asciiColorMix', label: 'ASCII Color', min: 0, max: 1, step: 0.05, get: (s) => s.ascii.colorMix, apply: (v) => ({ ascii: { colorMix: v } }) },
   { key: 'bloom', label: 'Bloom', min: 0, max: 1.8, step: 0.05, get: (s) => s.crt.bloomStrength, apply: (v) => ({ crt: { bloomStrength: v } }) },
   { key: 'scanlines', label: 'Scanlines', min: 0, max: 1.0, step: 0.05, get: (s) => s.crt.scanlines, apply: (v) => ({ crt: { scanlines: v } }) },
   { key: 'curvature', label: 'Curvature', min: 0, max: 0.2, step: 0.005, get: (s) => s.crt.curvature, apply: (v) => ({ crt: { curvature: v } }), format: (v) => v.toFixed(3) },
@@ -524,56 +674,144 @@ const sliderConfigs: SliderConfig[] = [
 
 const sliderSyncCallbacks: Array<(spec: SceneSpec) => void> = [];
 const controlElements = new Map<ControlKey, HTMLElement>([['pointerLens', lensControlEl]]);
-const initialSpec = engine.getSpec();
 
-for (const cfg of sliderConfigs) {
+function createSliderControl(opts: {
+  label: string;
+  min: number;
+  max: number;
+  step: number;
+  initialValue: number;
+  format?: (value: number) => string;
+  onInput: (value: number) => void;
+}): {
+  el: HTMLLabelElement;
+  setValue: (value: number) => void;
+} {
   const wrap = document.createElement('label');
   wrap.className = 'control';
-  wrap.dataset.controlKey = cfg.key;
-  controlElements.set(cfg.key, wrap);
 
   const head = document.createElement('span');
   head.className = 'control-head';
 
   const labelEl = document.createElement('span');
-  labelEl.textContent = cfg.label;
+  labelEl.textContent = opts.label;
 
   const valEl = document.createElement('span');
   valEl.className = 'control-val';
 
   const input = document.createElement('input');
   input.type = 'range';
-  input.min = String(cfg.min);
-  input.max = String(cfg.max);
-  input.step = String(cfg.step);
+  input.min = String(opts.min);
+  input.max = String(opts.max);
+  input.step = String(opts.step);
 
-  const formatVal = (v: number) => (cfg.format ? cfg.format(v) : v.toFixed(2));
-  const sync = (spec: SceneSpec) => {
-    const val = cfg.get(spec);
-    input.value = String(val);
-    valEl.textContent = formatVal(val);
+  const formatVal = (v: number) => (opts.format ? opts.format(v) : v.toFixed(2));
+  const setValue = (v: number) => {
+    input.value = String(v);
+    valEl.textContent = formatVal(v);
   };
-  sync(initialSpec);
-  sliderSyncCallbacks.push(sync);
+  setValue(opts.initialValue);
 
   input.addEventListener('input', () => {
-    runSafe(() => {
-      const num = Number(input.value);
-      engine.update(cfg.apply(num));
-      valEl.textContent = formatVal(num);
-      if (cfg.key === 'asciiSize') {
-        updatePinnedHud();
-      }
-    });
+    const num = Number(input.value);
+    valEl.textContent = formatVal(num);
+    opts.onInput(num);
   });
 
   head.append(labelEl, valEl);
   wrap.append(head, input);
-  slidersHost.append(wrap);
+  return { el: wrap, setValue };
 }
 
-function syncControlVisibility(view = engine.getSpec().view): void {
-  const relevant = getRelevantControls(view, currentSourceKind);
+for (const cfg of sliderConfigs) {
+  const ctrl = createSliderControl({
+    label: cfg.label,
+    min: cfg.min,
+    max: cfg.max,
+    step: cfg.step,
+    initialValue: cfg.get(initialSpec),
+    format: cfg.format,
+    onInput: (num) => {
+      runSafe(() => {
+        liveEngine.update(cfg.apply(num));
+        if (cfg.key === 'asciiSize') {
+          updatePinnedHud();
+        }
+      });
+    },
+  });
+  ctrl.el.dataset.controlKey = cfg.key;
+  controlElements.set(cfg.key, ctrl.el);
+  sliderSyncCallbacks.push((spec) => ctrl.setValue(cfg.get(spec)));
+  slidersHost.append(ctrl.el);
+}
+
+const designParamSetters = new Map<string, (value: number) => void>();
+
+function applyGlslParamsUniforms(): void {
+  if (activeDesign.kind !== 'glsl') return;
+  const specSrc = liveEngine.getSpec().source;
+  const designSrc = activeDesign.spec.source;
+  const baseUniforms =
+    designSrc && typeof designSrc === 'object' && 'type' in designSrc && designSrc.type === 'glsl'
+      ? designSrc.uniforms ?? {}
+      : {};
+  if (specSrc.type !== 'glsl') return;
+  liveEngine.update({
+    source: {
+      type: 'glsl',
+      fragmentShader: specSrc.fragmentShader,
+      uniforms: { ...baseUniforms, ...activeParams },
+    },
+  });
+}
+
+function renderDesignParamsUi(): void {
+  designParamsHost.replaceChildren();
+  designParamSetters.clear();
+  const params = activeDesign.params;
+  if (!params || params.length === 0) {
+    designParamsHost.hidden = true;
+    return;
+  }
+  designParamsHost.hidden = false;
+
+  for (const param of params) {
+    const val = activeParams[param.key] ?? param.defaultValue;
+    const ctrl = createSliderControl({
+      label: param.label,
+      min: param.min,
+      max: param.max,
+      step: param.step,
+      initialValue: val,
+      format: param.format,
+      onInput: (num) => {
+        runSafe(() => {
+          activeParams[param.key] = num;
+          if (activeDesign.kind === 'glsl') {
+            applyGlslParamsUniforms();
+          } else if (activeDesign.kind === 'canvas' && !isPlaying) {
+            liveEngine.step(0);
+          }
+        });
+      },
+    });
+    designParamSetters.set(param.key, ctrl.setValue);
+    designParamsHost.append(ctrl.el);
+  }
+}
+
+function syncUiFromSpec(spec: SceneSpec): void {
+  lensSelect.value = spec.routing.lensMode;
+  for (const btn of viewButtons) {
+    btn.classList.toggle('active', btn.dataset.view === spec.view);
+  }
+  for (const sync of sliderSyncCallbacks) sync(spec);
+  syncControlVisibility(spec.view);
+}
+
+function syncControlVisibility(view = liveEngine.getSpec().view): void {
+  const relevant = getRelevantControls(view, activeDesign.kind);
   for (const [key, el] of controlElements) {
     el.hidden = !relevant.has(key);
   }
@@ -581,7 +819,7 @@ function syncControlVisibility(view = engine.getSpec().view): void {
 
 function setActiveView(view: ViewMode): void {
   runSafe(() => {
-    engine.setView(view);
+    liveEngine.setView(view);
     for (const btn of viewButtons) {
       btn.classList.toggle('active', btn.dataset.view === view);
     }
@@ -590,16 +828,71 @@ function setActiveView(view: ViewMode): void {
   });
 }
 
-function setSourceKind(kind: SourceKind): void {
+function selectDesign(design: DesignDefinition): void {
   runSafe(() => {
-    engine.setSource(
-      kind === 'flow' ? 'flowRibbons' : { type: 'glsl', fragmentShader: CUSTOM_GLSL_DEMO }
-    );
-    currentSourceKind = kind;
-    srcFlowBtn.classList.toggle('active', kind === 'flow');
-    srcGlslBtn.classList.toggle('active', kind === 'glsl');
-    syncControlVisibility();
+    const nextParams = getDefaultParamValues(design);
+    const nextView = design.defaultView ?? liveEngine.getSpec().view;
+    const nextSpec = buildDesignSpec(design, nextParams, {
+      viewOverride: nextView,
+      mediaCanvas: canvas2dSource,
+    });
+
+    const prevDesign = activeDesign;
+    const prevParams = activeParams;
+    activeDesign = design;
+    activeParams = nextParams;
+
+    try {
+      liveEngine.update(nextSpec);
+    } catch (err) {
+      activeDesign = prevDesign;
+      activeParams = prevParams;
+      syncDesignSelectionUi();
+      throw err;
+    }
+
+    syncDesignSelectionUi();
+    if (design.defaultSize) {
+      const { width: vw, height: vh } = getViewportSize();
+      viewport = applyFixedAssetSize(
+        viewport,
+        design.defaultSize.width,
+        design.defaultSize.height,
+        vw,
+        vh
+      );
+      sizeFromDesignDefault = true;
+      renderViewportChrome();
+    } else if (sizeFromDesignDefault) {
+      const { width: vw, height: vh } = getViewportSize();
+      viewport = resetZoomAndPan(resetAssetToViewport(viewport, vw, vh));
+      sizeFromDesignDefault = false;
+      renderViewportChrome();
+    }
+
+    renderDesignParamsUi();
+    syncUiFromSpec(liveEngine.getSpec());
+    if (!isPlaying) {
+      liveEngine.step(0);
+    }
+    updatePinnedHud();
+
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.set('design', design.id);
+      if (isPlaying) url.searchParams.delete('t');
+      window.history.replaceState(null, '', url.toString());
+    } catch {
+      // Ignore History API restrictions if any
+    }
   });
+}
+
+function stepDesign(delta: number): void {
+  if (designs.length === 0) return;
+  const idx = Math.max(0, designs.findIndex((d) => d.id === activeDesign.id));
+  const nextIdx = (idx + delta + designs.length) % designs.length;
+  selectDesign(designs[nextIdx]);
 }
 
 for (const btn of viewButtons) {
@@ -610,17 +903,7 @@ for (const btn of viewButtons) {
 }
 
 togglePlayBtn.addEventListener('click', () => {
-  if (isPlaying) {
-    engine.stop();
-    isPlaying = false;
-    togglePlayBtn.textContent = 'Play';
-    togglePlayBtn.setAttribute('aria-pressed', 'false');
-  } else {
-    engine.start();
-    isPlaying = true;
-    togglePlayBtn.textContent = 'Pause';
-    togglePlayBtn.setAttribute('aria-pressed', 'true');
-  }
+  setPlayState(!isPlaying);
 });
 
 toggleDrawerBtn.addEventListener('click', () => {
@@ -629,31 +912,41 @@ toggleDrawerBtn.addEventListener('click', () => {
   toggleDrawerBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
 });
 
+designPrevBtn.addEventListener('click', () => stepDesign(-1));
+designNextBtn.addEventListener('click', () => stepDesign(1));
+designMenuBtn.addEventListener('click', () => setDesignMenuOpen(designMenuEl.hidden));
+
+window.addEventListener('pointerdown', (e) => {
+  if (designMenuEl.hidden) return;
+  const target = e.target as HTMLElement | null;
+  if (!target?.closest('#design-menu, #design-menu-btn')) {
+    setDesignMenuOpen(false);
+  }
+});
+
 lensSelect.addEventListener('change', () => {
   runSafe(() => {
-    engine.update({ routing: { lensMode: lensSelect.value as PointerLensMode } });
+    liveEngine.update({ routing: { lensMode: lensSelect.value as PointerLensMode } });
   });
 });
 
-srcFlowBtn.addEventListener('click', () => setSourceKind('flow'));
-srcGlslBtn.addEventListener('click', () => setSourceKind('glsl'));
-
 resetBtn.addEventListener('click', () => {
   runSafe(() => {
-    const activeView = engine.getSpec().view;
-    const { source, view: _defaultView, ...rest } = DEFAULT_SCENE_SPEC;
-    engine.update({
-      view: activeView,
-      source: currentSourceKind === 'flow' ? source : { type: 'glsl', fragmentShader: CUSTOM_GLSL_DEMO },
-      ...rest,
+    const activeView = liveEngine.getSpec().view;
+    activeParams = getDefaultParamValues(activeDesign);
+    const nextSpec = buildDesignSpec(activeDesign, activeParams, {
+      viewOverride: activeView,
+      mediaCanvas: canvas2dSource,
     });
-    const nextSpec = engine.getSpec();
-    lensSelect.value = DEFAULT_SCENE_SPEC.routing.lensMode;
-    for (const btn of viewButtons) {
-      btn.classList.toggle('active', btn.dataset.view === activeView);
+    liveEngine.update(nextSpec);
+    const resolvedSpec = liveEngine.getSpec();
+    for (const [key, setValue] of designParamSetters) {
+      setValue(activeParams[key] ?? 0);
     }
-    for (const sync of sliderSyncCallbacks) sync(nextSpec);
-    syncControlVisibility(activeView);
+    syncUiFromSpec(resolvedSpec);
+    if (!isPlaying) {
+      liveEngine.step(0);
+    }
     updatePinnedHud();
   });
 });
@@ -664,7 +957,7 @@ canvas.addEventListener('pointermove', (e) => {
   if (rect.width <= 0 || rect.height <= 0) return;
   const localX = ((e.clientX - rect.left) / rect.width) * (canvas.clientWidth || rect.width);
   const localY = ((e.clientY - rect.top) / rect.height) * (canvas.clientHeight || rect.height);
-  const nextCell = engine.screenToCell(localX, localY);
+  const nextCell = liveEngine.screenToCell(localX, localY);
   if (hoverCell && hoverCell.col === nextCell.col && hoverCell.row === nextCell.row) return;
   hoverCell = nextCell;
   updatePinnedHud();
@@ -681,6 +974,9 @@ window.addEventListener('keydown', (e) => {
   else if (e.key === '2') setActiveView('ascii');
   else if (e.key === '3') setActiveView('pixel');
   else if (e.key === '4') setActiveView('crt');
+  else if (e.key === '[') stepDesign(-1);
+  else if (e.key === ']') stepDesign(1);
+  else if (e.key === 'Escape' && !designMenuEl.hidden) setDesignMenuOpen(false);
   else if (e.key === '+' || e.key === '=') applyZoom(1.25, false);
   else if (e.key === '-' || e.key === '_') applyZoom(1 / 1.25, false);
   else if (e.key === '0') zoomResetBtn.click();
@@ -730,6 +1026,14 @@ exportSizePresetEl.addEventListener('change', () => {
 exportWidthInput.addEventListener('input', syncExportSizeReadout);
 exportHeightInput.addEventListener('input', syncExportSizeReadout);
 
+function getExportHooks(): ExportHooks {
+  return {
+    designId: activeDesign.id,
+    renderCanvas: activeDesign.renderCanvas,
+    params: { ...activeParams },
+  };
+}
+
 exportPngBtn.addEventListener('click', async () => {
   if (exportBusy) return;
   try {
@@ -737,7 +1041,7 @@ exportPngBtn.addEventListener('click', async () => {
     const { width, height } = getResolvedExportDims();
     setExportBusy(true, false);
     setExportStatus(`Rendering clean PNG (${width}×${height})...`);
-    const result = await exportCleanPng(engine, width, height);
+    const result = await exportCleanPng(liveEngine, width, height, getExportHooks());
     triggerBlobDownload(result.blob, result.filename);
     setExportStatus(`Saved ${result.filename}`);
   } catch (err) {
@@ -755,7 +1059,7 @@ exportTxtBtn.addEventListener('click', () => {
     const { width, height } = getResolvedExportDims();
     setExportBusy(true, false);
     setExportStatus(`Extracting ASCII (${width}×${height})...`);
-    const result = exportCleanAsciiTxt(engine, width, height);
+    const result = exportCleanAsciiTxt(liveEngine, width, height, getExportHooks());
     triggerBlobDownload(result.blob, result.filename);
     setExportStatus(`Saved ${result.filename} (${result.cols}×${result.rows} chars)`);
   } catch (err) {
@@ -780,10 +1084,17 @@ exportWebmBtn.addEventListener('click', async () => {
     exportWebmBtn.textContent = 'Stop (0.0s)';
     setExportStatus(`Recording WebM (${width}×${height})...`);
 
-    const session = startCleanWebmExport(engine, width, height, 4000, (elapsedMs, totalMs) => {
-      const rem = Math.max(0, (totalMs - elapsedMs) / 1000).toFixed(1);
-      exportWebmBtn.textContent = `Stop (${rem}s)`;
-    });
+    const session = startCleanWebmExport(
+      liveEngine,
+      width,
+      height,
+      4000,
+      (elapsedMs, totalMs) => {
+        const rem = Math.max(0, (totalMs - elapsedMs) / 1000).toFixed(1);
+        exportWebmBtn.textContent = `Stop (${rem}s)`;
+      },
+      getExportHooks()
+    );
     activeWebmSession = session;
 
     const result = await session.promise;
@@ -798,8 +1109,18 @@ exportWebmBtn.addEventListener('click', async () => {
   }
 });
 
-syncControlVisibility(initialSpec.view);
+window.addEventListener('pixciirt:media-ready', () => {
+  if (!isPlaying) {
+    liveEngine.step(0);
+  }
+});
+
+renderDesignParamsUi();
+syncUiFromSpec(liveEngine.getSpec());
 updatePinnedHud();
+if (bootNotices.length > 0) {
+  showError(bootNotices.join('\n'));
+}
 window.setInterval(() => {
   if (isPlaying) updatePinnedHud();
 }, 250);

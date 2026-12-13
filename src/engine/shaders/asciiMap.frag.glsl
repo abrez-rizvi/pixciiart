@@ -29,11 +29,27 @@ float hash21(vec2 p) {
   return fract(p.x * p.y);
 }
 
-float sampleLum(vec2 uv) {
-  vec4 s = texture(u_sourceTex, clamp(uv, 0.001, 0.999));
+float cellLumFromSample(vec4 s) {
   vec3 rel = max(vec3(0.0), s.rgb - u_bg);
-  float l = dot(rel, vec3(0.24, 0.64, 0.12));
-  return clamp(max(l * 0.92, s.a * 0.95), 0.0, 1.25);
+  float percLum = dot(rel, vec3(0.26, 0.62, 0.12));
+  float peakCh = max(rel.r, max(rel.g, rel.b));
+  float rawLum = mix(percLum, peakCh, 0.30);
+  return clamp(max(rawLum, s.a * 0.62), 0.0, 1.35);
+}
+
+float sampleLum(vec2 uv) {
+  return cellLumFromSample(texture(u_sourceTex, clamp(uv, 0.001, 0.999)));
+}
+
+vec4 sampleCell(vec2 center, float dx, float dy) {
+  vec2 off = vec2(dx * 0.24, dy * 0.24);
+  vec4 s0 = texture(u_sourceTex, clamp(center + vec2(-off.x, -off.y), 0.001, 0.999));
+  vec4 s1 = texture(u_sourceTex, clamp(center + vec2( off.x, -off.y), 0.001, 0.999));
+  vec4 s2 = texture(u_sourceTex, clamp(center + vec2(-off.x,  off.y), 0.001, 0.999));
+  vec4 s3 = texture(u_sourceTex, clamp(center + vec2( off.x,  off.y), 0.001, 0.999));
+  vec4 avgS = (s0 + s1 + s2 + s3) * 0.25;
+  vec4 maxS = max(max(s0, s1), max(s2, s3));
+  return mix(avgS, maxS, 0.34);
 }
 
 int pickDustChar(float h) {
@@ -69,9 +85,9 @@ void main() {
   float dx = 1.0 / gridSize.x;
   float dy = 1.0 / gridSize.y;
 
-  vec4 src = texture(u_sourceTex, clamp(cellCenterGlUv, 0.001, 0.999));
+  vec4 src = sampleCell(cellCenterGlUv, dx, dy);
   vec3 srcRel = max(vec3(0.0), src.rgb - u_bg);
-  float lumC = clamp(max(dot(srcRel, vec3(0.24, 0.64, 0.12)) * 0.92, src.a * 0.95), 0.0, 1.25);
+  float lumC = cellLumFromSample(src);
 
   float lumR = sampleLum(cellCenterGlUv + vec2(dx, 0.0));
   float lumL = sampleLum(cellCenterGlUv - vec2(dx, 0.0));
@@ -84,7 +100,7 @@ void main() {
 
   float tStep = (u_flickerRate > 0.01) ? floor(u_time * u_flickerRate) : 0.0;
   float cellNoise = hash21(cell + tStep * 0.13);
-  float activeBody = smoothstep(0.055, 0.85, lumC);
+  float activeBody = pow(smoothstep(0.045, 1.05, lumC), 0.92);
   float density = clamp(activeBody + (cellNoise - 0.5) * u_flickerAmount * smoothstep(0.05, 0.5, lumC), 0.0, 1.0);
 
   int charIdx = 0; // space
@@ -99,7 +115,7 @@ void main() {
       isDust = true;
       density = 0.16 + 0.16 * fract(dustHash * 9.1);
     }
-  } else if (gradMag > u_edgeThreshold && density < 0.64) {
+  } else if (gradMag > u_edgeThreshold && density < 0.40) {
     // Directional contour characters along ribbon edges (/ \ | -)
     vec2 tang = vec2(-gy, gx);
     float ax = abs(tang.x);
@@ -123,18 +139,25 @@ void main() {
 
   float glyph = (charIdx == 0) ? 0.0 : sampleGlyph(charIdx, localUv);
 
-  // Teal-to-mint palette with optional source color blend and bright peak tint
-  vec3 tealMint = mix(u_asciiLow, u_asciiHigh, smoothstep(0.06, 0.72, density));
-  tealMint = mix(tealMint, u_core, smoothstep(0.75, 1.0, density) * 0.68);
-  vec3 tintedSrc = srcRel / max(0.08, max(srcRel.r, max(srcRel.g, srcRel.b)));
-  vec3 glyphColor = mix(tealMint, tealMint * 0.45 + tintedSrc * 0.85, u_colorMix);
+  vec3 palCol = mix(u_asciiLow, u_asciiHigh, smoothstep(0.05, 0.76, density));
+  palCol = mix(palCol, u_core, smoothstep(0.78, 1.0, density) * 0.62);
+
+  float maxCh = max(0.001, max(srcRel.r, max(srcRel.g, srcRel.b)));
+  vec3 hueNorm = srcRel / maxCh;
+  float lumaNorm = dot(hueNorm, vec3(0.26, 0.62, 0.12));
+  vec3 vividHue = clamp(mix(vec3(lumaNorm), hueNorm, 1.22), 0.0, 1.0);
+  vec3 trueSrcCol = vividHue * mix(0.45, 1.28, smoothstep(0.06, 0.95, lumC));
+  trueSrcCol = mix(trueSrcCol, u_core, smoothstep(0.88, 1.18, lumC) * 0.42);
+
+  vec3 glyphColor = mix(palCol, trueSrcCol, clamp(u_colorMix, 0.0, 1.0));
   if (isDust) {
     glyphColor = mix(u_asciiLow, u_asciiHigh, 0.45) * 0.75;
   }
 
-  // Subtle internal mint glow behind dense active glyph clusters
-  float cellGlow = smoothstep(0.45, 1.0, density) * 0.14;
-  vec3 outRgb = u_bg + glyphColor * glyph * (0.65 + 0.75 * density) + glyphColor * cellGlow;
+  // Compensate for ~70% empty cell area with luminous glyph ink + subtle tinted cell halo
+  float inkGain = 0.95 + 1.05 * density;
+  float cellHalo = smoothstep(0.14, 0.96, density) * 0.20 + smoothstep(0.68, 1.0, density) * 0.14;
+  vec3 outRgb = u_bg + glyphColor * glyph * inkGain + glyphColor * cellHalo * (0.45 + 0.55 * (1.0 - glyph));
 
   fragColor = vec4(outRgb, clamp(density, 0.0, 1.0));
 }

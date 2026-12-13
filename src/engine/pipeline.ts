@@ -66,11 +66,20 @@ interface RippleState {
   strength: number;
 }
 
+export interface BeforeRenderInfo {
+  time: number;
+  dt: number;
+  width: number;
+  height: number;
+  pointer: readonly [number, number, number, number];
+}
+
 export interface PipelineOptions {
   fixedSize?: { width: number; height: number; dpr?: number };
   preserveDrawingBuffer?: boolean;
   initialTime?: number;
   releaseContextOnDestroy?: boolean;
+  onBeforeRender?: (info: BeforeRenderInfo) => void;
 }
 
 const VIEW_TO_INT: Record<ViewMode, number> = {
@@ -106,6 +115,7 @@ export class AmalgamationPipeline {
   private readonly crtProgram: CompiledProgram;
   private readonly fixedSize?: { width: number; height: number; dpr?: number };
   private readonly releaseContextOnDestroy: boolean;
+  private readonly onBeforeRender?: (info: BeforeRenderInfo) => void;
   private customGlslProgram: CompiledProgram | null = null;
   private customGlslSource = '';
 
@@ -169,6 +179,7 @@ export class AmalgamationPipeline {
     this.spec = initialSpec;
     this.fixedSize = options?.fixedSize;
     this.releaseContextOnDestroy = Boolean(options?.releaseContextOnDestroy);
+    this.onBeforeRender = options?.onBeforeRender;
     if (options?.initialTime !== undefined && Number.isFinite(options.initialTime)) {
       this.simTime = Math.max(0, options.initialTime);
     }
@@ -678,13 +689,25 @@ export class AmalgamationPipeline {
     }
 
     this.resizeIfNeeded();
+    this.onBeforeRender?.({
+      time: this.simTime,
+      dt,
+      width: this.gridMetrics.canvasW,
+      height: this.gridMetrics.canvasH,
+      pointer: [
+        this.pointerU,
+        this.pointerV,
+        this.pointerActive ? 1 : 0,
+        this.pointerDown ? 1 : 0,
+      ],
+    });
     this.syncPinnedCellTextures();
     this.renderPasses();
   }
 
   private getEffectiveBloomStrength(): number {
     const isCrtView = this.spec.view === 'amalgamation' || this.spec.view === 'crt';
-    const bloomMult = isCrtView ? 1.0 : this.spec.view === 'ascii' ? 0.34 : 0.2;
+    const bloomMult = isCrtView ? 1.0 : this.spec.view === 'ascii' ? 0.72 : 0.2;
     return this.spec.crt.bloomStrength * bloomMult;
   }
 
@@ -750,18 +773,7 @@ export class AmalgamationPipeline {
         this.pointerDown ? 1 : 0
       );
       this.set2f(p, 'u_pointerVel', this.pointerVelU, this.pointerVelV);
-      const ripLoc = p.uniforms.get('u_ripples');
-      if (ripLoc) {
-        for (let i = 0; i < 4; i++) {
-          const r = this.ripples[i];
-          const base = i * 4;
-          this.rippleBuf[base] = r.u;
-          this.rippleBuf[base + 1] = r.v;
-          this.rippleBuf[base + 2] = r.age;
-          this.rippleBuf[base + 3] = r.strength;
-        }
-        gl.uniform4fv(ripLoc, this.rippleBuf);
-      }
+      this.bindRipples(p);
 
       this.set1f(p, 'u_speed', this.spec.flow.speed);
       this.set1f(p, 'u_turbulence', this.spec.flow.turbulence);
@@ -769,12 +781,7 @@ export class AmalgamationPipeline {
       this.set1f(p, 'u_sparkDensity', this.spec.flow.sparkDensity);
       this.set1f(p, 'u_pointerStrength', this.spec.flow.pointerStrength);
 
-      this.set3f(p, 'u_bg', this.paletteRgb.background);
-      this.set3f(p, 'u_cyan', this.paletteRgb.cyan);
-      this.set3f(p, 'u_mint', this.paletteRgb.mint);
-      this.set3f(p, 'u_cobalt', this.paletteRgb.cobalt);
-      this.set3f(p, 'u_violet', this.paletteRgb.violet);
-      this.set3f(p, 'u_core', this.paletteRgb.core);
+      this.bindPalette(p);
 
       gl.drawArrays(gl.TRIANGLES, 0, 3);
       return;
@@ -787,6 +794,8 @@ export class AmalgamationPipeline {
       this.set2f(p, 'u_resolution', w, h);
       this.set2f(p, 'u_pointerVel', this.pointerVelU, this.pointerVelV);
       this.bindAdaptivePointer(p);
+      this.bindRipples(p);
+      this.bindPalette(p);
 
       if (src.uniforms) {
         for (const [key, val] of Object.entries(src.uniforms)) {
@@ -823,6 +832,31 @@ export class AmalgamationPipeline {
       this.set1f(p, 'u_flipY', src.flipY === false ? 0 : 1);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     }
+  }
+
+  private bindRipples(p: CompiledProgram): void {
+    const ripLoc = p.uniforms.get('u_ripples');
+    if (!ripLoc) return;
+    for (let i = 0; i < 4; i++) {
+      const r = this.ripples[i];
+      const base = i * 4;
+      this.rippleBuf[base] = r.u;
+      this.rippleBuf[base + 1] = r.v;
+      this.rippleBuf[base + 2] = r.age;
+      this.rippleBuf[base + 3] = r.strength;
+    }
+    this.gl.uniform4fv(ripLoc, this.rippleBuf);
+  }
+
+  private bindPalette(p: CompiledProgram): void {
+    this.set3f(p, 'u_bg', this.paletteRgb.background);
+    this.set3f(p, 'u_cyan', this.paletteRgb.cyan);
+    this.set3f(p, 'u_mint', this.paletteRgb.mint);
+    this.set3f(p, 'u_cobalt', this.paletteRgb.cobalt);
+    this.set3f(p, 'u_violet', this.paletteRgb.violet);
+    this.set3f(p, 'u_core', this.paletteRgb.core);
+    this.set3f(p, 'u_asciiLow', this.paletteRgb.asciiLow);
+    this.set3f(p, 'u_asciiHigh', this.paletteRgb.asciiHigh);
   }
 
   private bindAdaptivePointer(p: CompiledProgram): void {
@@ -957,7 +991,11 @@ export class AmalgamationPipeline {
     gl.viewport(0, 0, halfA.width, halfA.height);
     gl.useProgram(ext.program);
     this.bindTex(ext, 'u_inputTex', 0, fbos.preCrt.tex);
-    this.set1f(ext, 'u_threshold', this.spec.crt.bloomThreshold);
+    const bloomThreshold =
+      this.spec.view === 'ascii'
+        ? Math.max(0.14, this.spec.crt.bloomThreshold * 0.58)
+        : this.spec.crt.bloomThreshold;
+    this.set1f(ext, 'u_threshold', bloomThreshold);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
 
     // Separable Gaussian blur on half-res (tight bloom -> halfA)

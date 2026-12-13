@@ -1,4 +1,5 @@
 import { AmalgamationPipeline, PipelineOptions } from './pipeline';
+export type { BeforeRenderInfo } from './pipeline';
 import {
   DEFAULT_SCENE_SPEC,
   EngineMetrics,

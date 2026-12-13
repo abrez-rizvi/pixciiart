@@ -239,3 +239,29 @@ export function resetAssetToViewport(
     customSize: false,
   };
 }
+
+export function applyFixedAssetSize(
+  state: ViewportState,
+  width: number,
+  height: number,
+  viewportW: number,
+  viewportH: number
+): ViewportState {
+  const assetWidth = Math.round(clamp(width, MIN_ASSET_SIZE, MAX_ASSET_SIZE));
+  const assetHeight = Math.round(clamp(height, MIN_ASSET_SIZE, MAX_ASSET_SIZE));
+  const availW = Math.max(MIN_ASSET_SIZE, viewportW - 48);
+  const availH = Math.max(MIN_ASSET_SIZE, viewportH - 120);
+  const fitZoom = Math.min(1, Math.max(MIN_ZOOM, Math.min(availW / assetWidth, availH / assetHeight)));
+
+  return {
+    ...state,
+    zoom: fitZoom,
+    panX: 0,
+    panY: 0,
+    assetX: 0,
+    assetY: 0,
+    assetWidth,
+    assetHeight,
+    customSize: true,
+  };
+}

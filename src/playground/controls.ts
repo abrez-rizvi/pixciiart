@@ -1,6 +1,6 @@
 import { ViewMode } from '../engine/index';
 
-export type SourceKind = 'flow' | 'glsl';
+export type SourceKind = 'flow' | 'glsl' | 'canvas';
 
 export type ControlKey =
   | 'pointerLens'
@@ -10,6 +10,7 @@ export type ControlKey =
   | 'bayerDither'
   | 'asciiSize'
   | 'asciiFlicker'
+  | 'asciiColorMix'
   | 'bloom'
   | 'scanlines'
   | 'curvature';
@@ -21,11 +22,12 @@ const VIEW_CONTROLS: Record<ViewMode, readonly ControlKey[]> = {
     'bayerDither',
     'asciiSize',
     'asciiFlicker',
+    'asciiColorMix',
     'scanlines',
     'curvature',
   ],
   pixel: ['pixelSize', 'bayerDither'],
-  ascii: ['asciiSize', 'asciiFlicker'],
+  ascii: ['asciiSize', 'asciiFlicker', 'asciiColorMix'],
   crt: ['scanlines', 'curvature'],
 };
 

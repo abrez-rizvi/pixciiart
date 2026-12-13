@@ -62,9 +62,18 @@ export function buildExportFilename(
   view: ViewMode,
   width: number,
   height: number,
-  ext: 'png' | 'webm' | 'txt'
+  ext: 'png' | 'webm' | 'txt',
+  designId?: string
 ): string {
-  return `pixciirt-${view}-${Math.round(width)}x${Math.round(height)}.${ext}`;
+  const slug = designId
+    ? designId
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9-]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+    : '';
+  const prefix = slug ? `pixciirt-${slug}` : 'pixciirt';
+  return `${prefix}-${view}-${Math.round(width)}x${Math.round(height)}.${ext}`;
 }
 
 export function pickSupportedWebmMimeType(

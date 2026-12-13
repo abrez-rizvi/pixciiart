@@ -5,6 +5,7 @@ describe('Control visibility mapping by view and source', () => {
   it('shows all controls in amalgamation + flow mode', () => {
     const controls = getRelevantControls('amalgamation', 'flow');
     expect([...controls].sort()).toEqual([
+      'asciiColorMix',
       'asciiFlicker',
       'asciiSize',
       'bayerDither',
@@ -31,6 +32,7 @@ describe('Control visibility mapping by view and source', () => {
     expect(controls.has('bayerDither')).toBe(false);
     expect(controls.has('asciiSize')).toBe(false);
     expect(controls.has('asciiFlicker')).toBe(false);
+    expect(controls.has('asciiColorMix')).toBe(false);
     expect(controls.has('pointerLens')).toBe(false);
   });
 
@@ -48,6 +50,7 @@ describe('Control visibility mapping by view and source', () => {
   it('shows only ascii, flow, and bloom controls in ascii mode', () => {
     const controls = getRelevantControls('ascii', 'flow');
     expect([...controls].sort()).toEqual([
+      'asciiColorMix',
       'asciiFlicker',
       'asciiSize',
       'bloom',
@@ -68,9 +71,15 @@ describe('Control visibility mapping by view and source', () => {
       'pixelSize',
     ]);
     expect([...getRelevantControls('ascii', 'glsl')].sort()).toEqual([
+      'asciiColorMix',
       'asciiFlicker',
       'asciiSize',
       'bloom',
+    ]);
+    expect([...getRelevantControls('crt', 'canvas')].sort()).toEqual([
+      'bloom',
+      'curvature',
+      'scanlines',
     ]);
   });
 });

@@ -26,7 +26,9 @@ describe('Export utilities & ASCII text readback', () => {
     expect(buildExportFilename('amalgamation', 1091, 755, 'png')).toBe(
       'pixciirt-amalgamation-1091x755.png'
     );
-    expect(buildExportFilename('crt', 1920, 1080, 'webm')).toBe('pixciirt-crt-1920x1080.webm');
+    expect(buildExportFilename('crt', 1920, 1080, 'webm', 'pulse-rings')).toBe(
+      'pixciirt-pulse-rings-crt-1920x1080.webm'
+    );
     expect(buildExportFilename('ascii', 120, 60, 'txt')).toBe('pixciirt-ascii-120x60.txt');
 
     expect(pickSupportedWebmMimeType((m) => m === 'video/webm;codecs=vp8')).toBe(

@@ -42,18 +42,12 @@ export function createAmalgamationEngine(
 ): AmalgamationEngine {
   if (!(canvas instanceof HTMLCanvasElement)) {
     throw new SpecValidationError([
-      {
-        path: 'canvas',
-        message: 'createAmalgamationEngine expects an HTMLCanvasElement',
-        expected: 'HTMLCanvasElement',
-        received: canvas,
-      },
+      { path: 'canvas', message: 'createAmalgamationEngine expects an HTMLCanvasElement', expected: 'HTMLCanvasElement', received: canvas },
     ]);
   }
 
   let activeSpec = mergeAndValidateSpec(DEFAULT_SCENE_SPEC, initialSpec);
   const pipeline = new AmalgamationPipeline(canvas, activeSpec, options);
-
   let rafId: number | null = null;
   let lastTimestamp: number | null = null;
   let running = false;
@@ -62,10 +56,7 @@ export function createAmalgamationEngine(
   const resizeObserver =
     !options?.fixedSize && typeof ResizeObserver !== 'undefined'
       ? new ResizeObserver(() => {
-          if (destroyed) return;
-          if (pipeline.resizeIfNeeded() && !running) {
-            pipeline.step(0);
-          }
+          if (!destroyed && pipeline.resizeIfNeeded() && !running) pipeline.step(0);
         })
       : null;
   resizeObserver?.observe(canvas);
@@ -82,12 +73,9 @@ export function createAmalgamationEngine(
   const applySpec = (nextSpec: SceneSpec) => {
     pipeline.updateSpec(nextSpec);
     activeSpec = nextSpec;
-    if (!running) {
-      pipeline.step(0);
-    }
+    if (!running) pipeline.step(0);
   };
 
-  // Render an initial frame immediately so zero-config boot shows live content right away
   pipeline.step(0);
 
   return {
@@ -97,7 +85,6 @@ export function createAmalgamationEngine(
       lastTimestamp = null;
       rafId = window.requestAnimationFrame(tick);
     },
-
     stop() {
       running = false;
       lastTimestamp = null;
@@ -106,24 +93,13 @@ export function createAmalgamationEngine(
         rafId = null;
       }
     },
-
     step(dt: number) {
-      if (destroyed) {
-        throw new Error('AmalgamationEngine has been destroyed');
-      }
+      if (destroyed) throw new Error('AmalgamationEngine has been destroyed');
       if (typeof dt !== 'number' || !Number.isFinite(dt) || dt < 0) {
-        throw new SpecValidationError([
-          {
-            path: 'dt',
-            message: 'step(dt) expects a finite non-negative number in seconds',
-            expected: 'number >= 0',
-            received: dt,
-          },
-        ]);
+        throw new SpecValidationError([{ path: 'dt', message: 'step(dt) expects a finite non-negative number in seconds', expected: 'number >= 0', received: dt }]);
       }
       pipeline.step(dt);
     },
-
     destroy() {
       if (destroyed) return;
       this.stop();
@@ -131,55 +107,24 @@ export function createAmalgamationEngine(
       resizeObserver?.disconnect();
       pipeline.destroy();
     },
-
-    update(partialSpec: PartialSceneSpec) {
-      applySpec(mergeAndValidateSpec(activeSpec, partialSpec));
+    update: (partialSpec) => applySpec(mergeAndValidateSpec(activeSpec, partialSpec)),
+    setSource: (source) => applySpec({ ...cloneSceneSpec(activeSpec), source: normalizeSourceInput(source) }),
+    setView: (view) => applySpec({ ...cloneSceneSpec(activeSpec), view: validateViewMode(view) }),
+    setCells(cells) {
+      pipeline.setPinnedCells(validatePinnedCells(cells));
+      if (!running) pipeline.step(0);
     },
-
-    setSource(source: SourceShorthand) {
-      applySpec({ ...cloneSceneSpec(activeSpec), source: normalizeSourceInput(source) });
-    },
-
-    setView(view: ViewMode) {
-      applySpec({ ...cloneSceneSpec(activeSpec), view: validateViewMode(view) });
-    },
-
-    setCells(cells: PinnedCell[]) {
-      const normalized = validatePinnedCells(cells);
-      pipeline.setPinnedCells(normalized);
-      if (!running) {
-        pipeline.step(0);
-      }
-    },
-
-    getMetrics() {
-      return pipeline.getMetrics();
-    },
-
-    getSpec() {
-      return cloneSceneSpec(activeSpec);
-    },
-
-    getTime() {
-      return pipeline.getTime();
-    },
-
-    captureAsciiText() {
-      return pipeline.captureAsciiText();
-    },
-
-    screenToCell(x: number, y: number) {
-      return pipeline.screenToCell(x, y);
-    },
-
-    cellToScreen(col: number, row: number) {
-      return pipeline.cellToScreen(col, row);
-    },
+    getMetrics: () => pipeline.getMetrics(),
+    getSpec: () => cloneSceneSpec(activeSpec),
+    getTime: () => pipeline.getTime(),
+    captureAsciiText: () => pipeline.captureAsciiText(),
+    screenToCell: (x, y) => pipeline.screenToCell(x, y),
+    cellToScreen: (col, row) => pipeline.cellToScreen(col, row),
   };
 }
 
 export * from './types';
-export type { PluggableStyleId } from '../styles/definitions';
+export type { PluggableStyleId, StyleDefinition, StyleParamDef } from '../styles/index';
 export {
   getAllStyles,
   getDefaultStyleParams,
@@ -187,15 +132,10 @@ export {
   getStyleById,
   isPluggableStyle,
   quantizeStyleTime,
-} from '../styles/definitions';
-export type { StyleDefinition, StyleParamDef } from '../styles/types';
+} from '../styles/index';
 export type { AsciiTextOptions } from './ascii-export';
 export { rgbaBufferToAsciiText } from './ascii-export';
-export type {
-  ArtboardPointerState,
-  SharedCompositorRenderer,
-  SharedRenderJob,
-} from './shared-renderer';
+export type { ArtboardPointerState, SharedCompositorRenderer, SharedRenderJob } from './shared-renderer';
 export {
   createArtboardPointerState,
   createSharedCompositorRenderer,

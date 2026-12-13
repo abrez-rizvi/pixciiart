@@ -1,6 +1,19 @@
 import type { PartialSceneSpec, ViewMode } from '../engine/types';
 
 export const PROJECT_SCHEMA_VERSION = 1 as const;
+export const MIN_ZOOM = 0.08;
+export const MAX_ZOOM = 8.0;
+export const MIN_ASSET_SIZE = 160;
+export const MAX_ASSET_SIZE = 2400;
+
+export type ResizeHandle = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
+
+export interface ScreenRect {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
 
 export type ExternalSourceKind = 'image' | 'video' | 'glsl';
 
@@ -8,6 +21,12 @@ export type ExternalSourceSpec =
   | { kind: 'image'; path: string }
   | { kind: 'video'; path: string; posterPath?: string }
   | { kind: 'glsl'; path: string };
+
+export const DEFAULT_EXTERNAL_PARAMS: Record<ExternalSourceKind, Readonly<Record<string, number>>> = {
+  image: { signalBoost: 1.12, motion: 0.35, glitch: 0.2 },
+  video: { signalBoost: 1.08, motion: 0.25, glitch: 0.15 },
+  glsl: {},
+};
 
 export interface ArtboardItem {
   id: string;

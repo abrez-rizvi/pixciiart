@@ -16,15 +16,10 @@ function getBrowserCandidates(): string[] {
   if (envOverride) candidates.push(envOverride);
 
   if (process.platform === 'win32') {
-    const localAppData = process.env.LOCALAPPDATA ?? '';
-    candidates.push(
-      'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
-      'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
-      ...(localAppData ? [path.join(localAppData, 'Google\\Chrome\\Application\\chrome.exe')] : []),
-      'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
-      'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
-      ...(localAppData ? [path.join(localAppData, 'Microsoft\\Edge\\Application\\msedge.exe')] : [])
-    );
+    const local = process.env.LOCALAPPDATA ?? '';
+    for (const rel of ['Google\\Chrome\\Application\\chrome.exe', 'Microsoft\\Edge\\Application\\msedge.exe']) {
+      candidates.push(`C:\\Program Files\\${rel}`, `C:\\Program Files (x86)\\${rel}`, ...(local ? [path.join(local, rel)] : []));
+    }
   } else if (process.platform === 'darwin') {
     candidates.push(
       '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
@@ -32,26 +27,17 @@ function getBrowserCandidates(): string[] {
       '/Applications/Chromium.app/Contents/MacOS/Chromium'
     );
   } else {
-    const pathDirs = (process.env.PATH ?? '').split(':').filter(Boolean);
-    const names = ['google-chrome', 'chromium', 'chromium-browser', 'microsoft-edge'];
-    for (const dir of pathDirs) {
-      for (const name of names) {
-        candidates.push(path.join(dir, name));
-      }
+    for (const dir of (process.env.PATH ?? '').split(':').filter(Boolean)) {
+      for (const name of ['google-chrome', 'chromium', 'chromium-browser', 'microsoft-edge']) candidates.push(path.join(dir, name));
     }
   }
   return candidates;
 }
 
 export function findBrowserExecutable(): string {
-  for (const candidate of getBrowserCandidates()) {
-    if (candidate && fs.existsSync(candidate)) {
-      return candidate;
-    }
-  }
-  throw new Error(
-    'No Chrome/Edge executable found. Install Chrome or Edge, or set PIXCIIRT_CHROME_PATH.'
-  );
+  const found = getBrowserCandidates().find((c) => c && fs.existsSync(c));
+  if (found) return found;
+  throw new Error('No Chrome/Edge executable found. Install Chrome or Edge, or set PIXCIIRT_CHROME_PATH.');
 }
 
 interface CdpMessage {
@@ -60,47 +46,31 @@ interface CdpMessage {
   sessionId?: string;
   params?: Record<string, unknown>;
   result?: Record<string, unknown>;
-  error?: { code?: number; message?: string };
+  error?: { message?: string };
 }
 
 class CdpClient {
-  private ws: WebSocket;
   private nextId = 1;
-  private pending = new Map<
-    number,
-    { resolve: (res: Record<string, unknown>) => void; reject: (err: Error) => void }
-  >();
+  private pending = new Map<number, { resolve: (res: Record<string, unknown>) => void; reject: (err: Error) => void }>();
   private eventListeners = new Set<(msg: CdpMessage) => void>();
 
-  private constructor(ws: WebSocket) {
-    this.ws = ws;
+  private constructor(private readonly ws: WebSocket) {
     ws.addEventListener('message', (ev) => {
-      const raw = typeof ev.data === 'string' ? ev.data : String(ev.data);
       let msg: CdpMessage;
-      try {
-        msg = JSON.parse(raw) as CdpMessage;
-      } catch {
-        return;
-      }
+      try { msg = JSON.parse(typeof ev.data === 'string' ? ev.data : String(ev.data)) as CdpMessage; }
+      catch { return; }
       if (typeof msg.id === 'number') {
         const entry = this.pending.get(msg.id);
         if (!entry) return;
         this.pending.delete(msg.id);
-        if (msg.error) {
-          entry.reject(new Error(`CDP error: ${msg.error.message ?? JSON.stringify(msg.error)}`));
-        } else {
-          entry.resolve(msg.result ?? {});
-        }
+        if (msg.error) entry.reject(new Error(`CDP error: ${msg.error.message ?? JSON.stringify(msg.error)}`));
+        else entry.resolve(msg.result ?? {});
       } else {
-        for (const fn of this.eventListeners) {
-          fn(msg);
-        }
+        for (const fn of this.eventListeners) fn(msg);
       }
     });
     ws.addEventListener('close', () => {
-      for (const [, entry] of this.pending) {
-        entry.reject(new Error('CDP WebSocket closed unexpectedly'));
-      }
+      for (const entry of this.pending.values()) entry.reject(new Error('CDP WebSocket closed unexpectedly'));
       this.pending.clear();
     });
   }
@@ -109,37 +79,19 @@ class CdpClient {
     return new Promise((resolve, reject) => {
       const ws = new WebSocket(wsUrl);
       const timer = setTimeout(() => {
-        try {
-          ws.close();
-        } catch {
-          // Ignore close failures
-        }
+        try { ws.close(); } catch { /* ignore */ }
         reject(new Error(`Timed out connecting to CDP endpoint ${wsUrl}`));
       }, 10000);
-
-      ws.addEventListener('open', () => {
-        clearTimeout(timer);
-        resolve(new CdpClient(ws));
-      });
-      ws.addEventListener('error', () => {
-        clearTimeout(timer);
-        reject(new Error(`WebSocket connection error on ${wsUrl}`));
-      });
+      ws.addEventListener('open', () => { clearTimeout(timer); resolve(new CdpClient(ws)); });
+      ws.addEventListener('error', () => { clearTimeout(timer); reject(new Error(`WebSocket connection error on ${wsUrl}`)); });
     });
   }
 
-  send(
-    method: string,
-    params?: Record<string, unknown>,
-    sessionId?: string
-  ): Promise<Record<string, unknown>> {
+  send(method: string, params?: Record<string, unknown>, sessionId?: string): Promise<Record<string, unknown>> {
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
       this.pending.set(id, { resolve, reject });
-      const payload: Record<string, unknown> = { id, method };
-      if (params !== undefined) payload.params = params;
-      if (sessionId !== undefined) payload.sessionId = sessionId;
-      this.ws.send(JSON.stringify(payload));
+      this.ws.send(JSON.stringify({ id, method, ...(params ? { params } : {}), ...(sessionId ? { sessionId } : {}) }));
     });
   }
 
@@ -148,63 +100,34 @@ class CdpClient {
     return () => this.eventListeners.delete(listener);
   }
 
-  close(): void {
-    try {
-      this.ws.close();
-    } catch {
-      // Ignore close errors
-    }
-  }
+  close(): void { try { this.ws.close(); } catch { /* ignore */ } }
 }
 
-async function launchOnce(
-  browserPath: string,
-  targetUrl: string,
-  softwareGl: boolean
-): Promise<HeadlessBrowserSession> {
+async function launchOnce(browserPath: string, targetUrl: string, softwareGl: boolean): Promise<HeadlessBrowserSession> {
   const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pixciirt-cdp-'));
   const args = [
-    '--headless=new',
-    '--remote-debugging-port=0',
-    `--user-data-dir=${userDataDir}`,
-    '--no-first-run',
-    '--no-default-browser-check',
-    '--disable-background-networking',
-    '--disable-sync',
-    '--disable-extensions',
-    '--mute-audio',
-    '--autoplay-policy=no-user-gesture-required',
-    '--enable-webgl',
-    '--ignore-gpu-blocklist',
-    '--disable-gpu-sandbox',
-    ...(softwareGl
-      ? ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader']
-      : []),
+    '--headless=new', '--remote-debugging-port=0', `--user-data-dir=${userDataDir}`,
+    '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
+    '--disable-sync', '--disable-extensions', '--mute-audio',
+    '--autoplay-policy=no-user-gesture-required', '--enable-webgl',
+    '--ignore-gpu-blocklist', '--disable-gpu-sandbox',
+    ...(softwareGl ? ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] : []),
     'about:blank',
   ];
 
-  const child = spawn(browserPath, args, {
-    stdio: ['ignore', 'pipe', 'pipe'],
-    windowsHide: true,
-  });
+  const child = spawn(browserPath, args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
 
   const cleanupProc = async () => {
     try {
       if (!child.killed && child.exitCode === null) {
         child.kill('SIGTERM');
         await new Promise((r) => setTimeout(r, 150));
-        if (child.exitCode === null) {
-          child.kill('SIGKILL');
-        }
+        if (child.exitCode === null) child.kill('SIGKILL');
       }
-    } catch {
-      // Ignore kill errors
-    }
+    } catch { /* ignore */ }
     try {
       fs.rmSync(userDataDir, { recursive: true, force: true, maxRetries: 4 });
-    } catch {
-      // Best-effort temp profile removal
-    }
+    } catch { /* ignore */ }
   };
 
   let wsUrl: string;
@@ -212,36 +135,23 @@ async function launchOnce(
     wsUrl = await new Promise<string>((resolve, reject) => {
       let settled = false;
       let stderrBuf = '';
-      const timer = setTimeout(() => {
+      const finish = (err: Error | null, url?: string) => {
         if (settled) return;
         settled = true;
-        reject(new Error(`Timed out waiting for headless DevTools URL. stderr: ${stderrBuf}`));
-      }, 15000);
-
+        clearTimeout(timer);
+        if (err) reject(err);
+        else resolve(url!);
+      };
+      const timer = setTimeout(() => finish(new Error(`Timed out waiting for headless DevTools URL. stderr: ${stderrBuf}`)), 15000);
       const onData = (chunk: string | Uint8Array) => {
         stderrBuf += typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8');
         const match = /DevTools listening on (ws:\/\/[^\s]+)/.exec(stderrBuf);
-        if (match && !settled) {
-          settled = true;
-          clearTimeout(timer);
-          resolve(match[1].trim());
-        }
+        if (match) finish(null, match[1].trim());
       };
-
       child.stderr?.on('data', onData);
       child.stdout?.on('data', onData);
-      child.once('error', (err: Error) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        reject(err);
-      });
-      child.once('exit', (code: number | null) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        reject(new Error(`Headless browser exited early (code ${code}): ${stderrBuf}`));
-      });
+      child.once('error', (err) => finish(err));
+      child.once('exit', (code) => finish(new Error(`Headless browser exited early (code ${code}): ${stderrBuf}`)));
     });
   } catch (err) {
     await cleanupProc();
@@ -255,83 +165,51 @@ async function launchOnce(
     client = await CdpClient.connect(wsUrl);
     const created = await client.send('Target.createTarget', { url: targetUrl });
     const targetId = String(created.targetId ?? '');
-    if (!targetId) {
-      throw new Error('CDP Target.createTarget did not return targetId');
-    }
-    const attached = await client.send('Target.attachToTarget', {
-      targetId,
-      flatten: true,
-    });
+    if (!targetId) throw new Error('CDP Target.createTarget did not return targetId');
+    const attached = await client.send('Target.attachToTarget', { targetId, flatten: true });
     const sessionId = String(attached.sessionId ?? '');
-    if (!sessionId) {
-      throw new Error('CDP Target.attachToTarget did not return sessionId');
-    }
+    if (!sessionId) throw new Error('CDP Target.attachToTarget did not return sessionId');
 
     client.onEvent((msg) => {
-      if (msg.sessionId !== sessionId) return;
-      if (msg.method === 'Runtime.exceptionThrown') {
-        const details = msg.params?.exceptionDetails as
-          | { text?: string; exception?: { description?: string } }
-          | undefined;
-        const txt = details?.exception?.description ?? details?.text ?? 'Uncaught page exception';
-        pageErrors.push(txt);
-      }
+      if (msg.sessionId !== sessionId || msg.method !== 'Runtime.exceptionThrown') return;
+      const details = msg.params?.exceptionDetails as { text?: string; exception?: { description?: string } } | undefined;
+      pageErrors.push(details?.exception?.description ?? details?.text ?? 'Uncaught page exception');
     });
 
     await client.send('Runtime.enable', {}, sessionId);
-    await client.send('Page.enable', {}, sessionId);
 
     const evaluate = async <T>(expression: string): Promise<T> => {
-      const res = await client!.send(
-        'Runtime.evaluate',
-        {
-          expression,
-          awaitPromise: true,
-          returnByValue: true,
-        },
-        sessionId
-      );
+      const res = await client!.send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }, sessionId);
       if (res.exceptionDetails) {
-        const details = res.exceptionDetails as {
-          text?: string;
-          exception?: { description?: string; value?: unknown };
-        };
-        const msg =
-          details.exception?.description ??
-          (typeof details.exception?.value === 'string' ? details.exception.value : undefined) ??
-          details.text ??
-          'Browser evaluation failed';
-        throw new Error(msg);
+        const d = res.exceptionDetails as { text?: string; exception?: { description?: string; value?: unknown } };
+        throw new Error(
+          d.exception?.description ??
+            (typeof d.exception?.value === 'string' ? d.exception.value : undefined) ??
+            d.text ??
+            'Browser evaluation failed'
+        );
       }
-      const remoteObj = res.result as { value?: T } | undefined;
-      return remoteObj?.value as T;
+      return (res.result as { value?: T } | undefined)?.value as T;
     };
 
-    // Wait for headless bridge initialization
     const deadline = Date.now() + 15000;
     let bridgeReady = false;
     while (Date.now() < deadline) {
       try {
-        const ready = await evaluate<boolean>(
-          'Boolean(window.__PIXCIIRT_HEADLESS__ && window.__PIXCIIRT_HEADLESS__.isReady())'
-        );
-        if (ready) {
+        if (await evaluate<boolean>('Boolean(window.__PIXCIIRT_HEADLESS__?.isReady())')) {
           bridgeReady = true;
           break;
         }
       } catch {
         // Page still navigating
       }
-      if (pageErrors.length > 0) {
-        throw new Error(`Headless page error: ${pageErrors.join('\n')}`);
-      }
+      if (pageErrors.length > 0) throw new Error(`Headless page error: ${pageErrors.join('\n')}`);
       await new Promise((r) => setTimeout(r, 40));
     }
 
     if (!bridgeReady) {
       throw new Error(
-        `Timed out waiting for __PIXCIIRT_HEADLESS__ on ${targetUrl}` +
-          (pageErrors.length ? `. Errors: ${pageErrors.join('; ')}` : '')
+        `Timed out waiting for __PIXCIIRT_HEADLESS__ on ${targetUrl}${pageErrors.length ? `. Errors: ${pageErrors.join('; ')}` : ''}`
       );
     }
 

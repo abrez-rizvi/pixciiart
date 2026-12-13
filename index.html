@@ -626,7 +626,7 @@
 
       .export-actions {
         display: grid;
-        grid-template-columns: repeat(3, 1fr);
+        grid-template-columns: repeat(2, 1fr);
         gap: 6px;
       }
 
@@ -667,12 +667,6 @@
       .chip-btn:disabled {
         opacity: 0.45;
         cursor: not-allowed;
-      }
-
-      .chip-btn.recording {
-        border-color: #ff6c80;
-        background: rgba(112, 24, 42, 0.72);
-        color: #ffdbe2;
       }
 
       .export-status {
@@ -992,7 +986,6 @@
 
         <div class="export-actions">
           <button id="export-png" class="chip-btn" type="button">PNG</button>
-          <button id="export-webm" class="chip-btn" type="button">WebM</button>
           <button id="export-txt" class="chip-btn" type="button">ASCII .txt</button>
         </div>
         <div class="export-extra-actions">

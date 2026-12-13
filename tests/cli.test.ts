@@ -68,6 +68,20 @@ describe('pixciirt CLI argument parsing, schema & ffmpeg args', () => {
     expect(classifyTarget('event-horizon')).toBe('design');
 
     expect(() => parseCliArgs(['unknown-cmd'])).toThrow(CliUsageError);
+    expect(() => parseCliArgs(['render', '--bogus'])).toThrow(CliUsageError);
+
+    const neg = parseCliArgs(['set', 'art-1', '--x', '-200', '--y', '-150.5']);
+    expect(neg.command).toBe('set');
+    expect(neg.positionals).toEqual(['art-1']);
+    expect(getNumberFlag(neg.flags, 'x')).toBe(-200);
+    expect(getNumberFlag(neg.flags, 'y')).toBe(-150.5);
+
+    expect(
+      getStringFlag(parseCliArgs(['render', '--view', 'crt', '--style', 'ascii']).flags, 'view')
+    ).toBe('ascii');
+    expect(
+      getStringFlag(parseCliArgs(['render', '--style', 'ascii', '--view', 'crt']).flags, 'view')
+    ).toBe('crt');
   });
 
   it('builds valid ffmpeg argument arrays for MP4, WebM, and GIF', () => {

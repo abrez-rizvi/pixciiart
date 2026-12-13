@@ -7,7 +7,6 @@ import {
   validateDesignDefinition,
 } from '../src/designs/types';
 import { parsePreviewParams } from '../src/playground/preview-params';
-import { applyFixedAssetSize, createInitialViewport } from '../src/playground/viewport';
 
 describe('Design registry & authoring surface', () => {
   it('auto-discovers valid registered designs in deterministic order', () => {
@@ -21,23 +20,12 @@ describe('Design registry & authoring surface', () => {
       'brutalist-poster',
       'lissajous-scope',
       'aurora-curtain',
-      'singularity-mono',
-      'red-grid-entity',
-      'chrome-mask',
-      'quantum-collage',
-      'orbital-reach',
-      'orbital-express',
-      'phosphor-melt',
-      'liquid-chrome',
-      'firewatch-live',
     ]);
     expect(getDefaultDesign().id).toBe('flow-ribbons');
     expect(getDesignById('pulse-rings')?.kind).toBe('glsl');
     expect(getDesignById('event-horizon')?.kind).toBe('glsl');
     expect(getDesignById('tactical-sonar')?.renderCanvas).toBeTypeOf('function');
     expect(getDesignById('brutalist-poster')?.defaultSize).toEqual({ width: 1080, height: 1080 });
-    expect(getDesignById('chrome-mask')?.badge).toBe('IMG');
-    expect(getDesignById('firewatch-live')?.badge).toBe('VID');
     for (const d of designs) {
       expect(() => validateDesignDefinition(d)).not.toThrow();
       if (d.kind === 'glsl') {
@@ -140,22 +128,8 @@ describe('Design registry & authoring surface', () => {
     expect(playingOverride.params).toEqual({});
     expect(playingOverride.warnings).toHaveLength(3);
 
-    const multi = parsePreviewParams('?designs=event-horizon, tactical-sonar ,chrome-mask');
-    expect(multi.designIds).toEqual(['event-horizon', 'tactical-sonar', 'chrome-mask']);
+    const multi = parsePreviewParams('?designs=event-horizon, tactical-sonar ,pulse-rings');
+    expect(multi.designIds).toEqual(['event-horizon', 'tactical-sonar', 'pulse-rings']);
     expect(multi.warnings).toEqual([]);
-  });
-
-  it('applies fixed design asset dimensions cleanly in viewport state', () => {
-    const init = createInitialViewport(1280, 720);
-
-    const small = applyFixedAssetSize(init, 720, 720, 1280, 720);
-    expect(small.assetWidth).toBe(720);
-    expect(small.assetHeight).toBe(720);
-    expect(small.customSize).toBe(true);
-    expect(small.zoom).toBeCloseTo((720 - 120) / 720, 4);
-
-    const compact = applyFixedAssetSize(init, 500, 400, 1280, 720);
-    expect(compact.zoom).toBe(1);
-    expect(compact.customSize).toBe(true);
   });
 });

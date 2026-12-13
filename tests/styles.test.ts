@@ -15,14 +15,14 @@ import {
   updateArtboard,
 } from '../src/project/state';
 import {
+  SPIDERVERSE_STYLE,
   getAllStyles,
   getDefaultStyleParams,
   getStyleById,
   isPluggableStyle,
   quantizeStyleTime,
-} from '../src/styles/definitions';
-import { SPIDERVERSE_STYLE } from '../src/styles/spiderverse';
-import { validateStyleDefinition } from '../src/styles/types';
+  validateStyleDefinition,
+} from '../src/styles/index';
 
 describe('Pluggable style registry, SceneSpec.styles, and Spider-Verse style', () => {
   it('registers spiderverse in VIEW_MODES and exposes validated style metadata', () => {

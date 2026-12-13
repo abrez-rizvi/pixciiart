@@ -7,7 +7,7 @@ import {
   triggerArtboardPointerDown,
   updateArtboardPointerMove,
 } from '../src/engine/shared-renderer';
-import { MAX_ASSET_SIZE, MIN_ASSET_SIZE, MIN_ZOOM } from '../src/playground/viewport';
+import { MAX_ASSET_SIZE, MIN_ASSET_SIZE, MIN_ZOOM } from '../src/project/types';
 import {
   ARTBOARD_GAP,
   addArtboard,
@@ -30,6 +30,7 @@ import {
   selectArtboard,
   serializeProject,
   updateArtboard,
+  zoomCameraAtPoint,
 } from '../src/project/state';
 
 describe('Multi-asset ProjectSpec model & shared renderer math', () => {
@@ -121,6 +122,31 @@ describe('Multi-asset ProjectSpec model & shared renderer math', () => {
     proj = resizeArtboardByHandle(proj, origin.id, origin, 'se', 40, 20, 0.5, false);
     expect(proj.artboards[0].width).toBe(Math.min(MAX_ASSET_SIZE, origin.width + 80));
     expect(proj.artboards[0].height).toBe(Math.min(MAX_ASSET_SIZE, origin.height + 40));
+    // Anchors top-left corner during SE resize
+    expect(proj.artboards[0].x - proj.artboards[0].width / 2).toBeCloseTo(
+      origin.x - origin.width / 2,
+      6
+    );
+    expect(proj.artboards[0].y - proj.artboards[0].height / 2).toBeCloseTo(
+      origin.y - origin.height / 2,
+      6
+    );
+
+    // Aspect-ratio lock on SE preserves aspect ratio
+    const locked = resizeArtboardByHandle(proj, origin.id, origin, 'se', 150, 20, 1, true);
+    expect(locked.artboards[0].width / locked.artboards[0].height).toBeCloseTo(
+      origin.width / origin.height,
+      2
+    );
+
+    // Camera zoom keeps world point under cursor stationary
+    const cursorX = 940;
+    const cursorY = 210;
+    const wxBefore = (cursorX - 640 - cam.panX) / cam.zoom;
+    const wyBefore = (cursorY - 360 - cam.panY) / cam.zoom;
+    const zoomedCam = zoomCameraAtPoint(cam, 0.35, cursorX, cursorY, 1280, 720);
+    expect(640 + zoomedCam.panX + wxBefore * zoomedCam.zoom).toBeCloseTo(cursorX, 6);
+    expect(360 + zoomedCam.panY + wyBefore * zoomedCam.zoom).toBeCloseTo(cursorY, 6);
 
     // Tiny resize clamps at MIN_ASSET_SIZE
     const shrunk = resizeArtboardByHandle(proj, origin.id, proj.artboards[0], 'nw', 9000, 9000, 1, false);
@@ -135,7 +161,7 @@ describe('Multi-asset ProjectSpec model & shared renderer math', () => {
 
   it('serializes and validates ProjectSpec JSON roundtrips loudly', () => {
     const proj = createMultiDesignProject(
-      [getDefaultDesign(), getDesignById('chrome-mask')!],
+      [getDefaultDesign(), getDesignById('brutalist-poster')!],
       1280,
       720
     );

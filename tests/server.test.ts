@@ -120,11 +120,18 @@ describe('Project API server & external media serving', () => {
     const server = await startStandaloneProjectServer({
       projectPath,
       workspaceRoot: projectDir,
+      staticDir: projectDir,
       autoWatch: false,
       port: 0,
     });
 
     try {
+      // Malformed percent-encoding returns HTTP 400 without crashing server
+      const badUrlRes = await fetch(`${server.url}/%E0%A4%A`);
+      expect(badUrlRes.status).toBe(400);
+      const healthRes = await fetch(`${server.url}/api/health`);
+      expect(healthRes.status).toBe(200);
+
       // Full GET works on ~ filename
       const fullRes = await fetch(
         `${server.url}/api/media?path=${encodeURIComponent('sample~tilde.mp4')}`

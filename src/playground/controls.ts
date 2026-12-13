@@ -1,5 +1,5 @@
 import { CoreViewMode, ViewMode } from '../engine/types';
-import { isPluggableStyle } from '../styles/definitions';
+import { isPluggableStyle } from '../styles/index';
 
 export type SourceKind = 'flow' | 'glsl' | 'canvas';
 

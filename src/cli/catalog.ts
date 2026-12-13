@@ -10,14 +10,12 @@ import {
   LENS_MODES,
   PALETTE_KEYS,
   PIXEL_NUM_RULES,
-  PartialSceneSpec,
   ROUTING_NUM_RULES,
   VIEW_MODES,
   ViewMode,
 } from '../engine/types';
-import { MAX_ASSET_SIZE, MIN_ASSET_SIZE } from '../playground/viewport';
-import { PROJECT_SCHEMA_VERSION } from '../project/types';
-import { getAllStyles } from '../styles/definitions';
+import { MAX_ASSET_SIZE, MIN_ASSET_SIZE, PROJECT_SCHEMA_VERSION } from '../project/types';
+import { getAllStyles } from '../styles/index';
 
 export interface DesignCatalogEntry {
   id: string;
@@ -36,24 +34,22 @@ let cachedCatalog: readonly DesignCatalogEntry[] | null = null;
 
 function resolveCatalogPath(): string {
   const here = path.dirname(fileURLToPath(import.meta.url));
-  const sibling = path.resolve(here, 'design-catalog.json');
-  if (fs.existsSync(sibling)) return sibling;
-  const distSibling = path.resolve(here, '../../dist-cli/design-catalog.json');
-  if (fs.existsSync(distSibling)) return distSibling;
-  const cwdSibling = path.resolve(process.cwd(), 'dist-cli/design-catalog.json');
-  return cwdSibling;
+  for (const p of [
+    path.resolve(here, 'design-catalog.json'),
+    path.resolve(here, '../../dist-cli/design-catalog.json'),
+  ]) {
+    if (fs.existsSync(p)) return p;
+  }
+  return path.resolve(process.cwd(), 'dist-cli/design-catalog.json');
 }
 
 export function getDesignCatalog(): readonly DesignCatalogEntry[] {
   if (cachedCatalog) return cachedCatalog;
   const catalogPath = resolveCatalogPath();
   if (!fs.existsSync(catalogPath)) {
-    throw new Error(
-      `Design catalog not found at "${catalogPath}". Run "npm run build" first.`
-    );
+    throw new Error(`Design catalog not found at "${catalogPath}". Run "npm run build" first.`);
   }
-  const raw = fs.readFileSync(catalogPath, 'utf8');
-  cachedCatalog = JSON.parse(raw) as DesignCatalogEntry[];
+  cachedCatalog = JSON.parse(fs.readFileSync(catalogPath, 'utf8')) as DesignCatalogEntry[];
   return cachedCatalog;
 }
 
@@ -62,14 +58,6 @@ export function findCatalogDesign(id: string): DesignCatalogEntry | undefined {
 }
 
 export function catalogEntryToDesignStub(entry: DesignCatalogEntry): DesignDefinition {
-  const baseSpec: PartialSceneSpec =
-    entry.kind === 'glsl'
-      ? {
-          view: entry.defaultView,
-          source: { type: 'glsl', fragmentShader: 'void main() {}' },
-        }
-      : { view: entry.defaultView };
-
   return {
     id: entry.id,
     name: entry.name,
@@ -79,21 +67,23 @@ export function catalogEntryToDesignStub(entry: DesignCatalogEntry): DesignDefin
     ...(entry.order !== undefined ? { order: entry.order } : {}),
     defaultView: entry.defaultView,
     ...(entry.defaultSize ? { defaultSize: entry.defaultSize } : {}),
-    spec: baseSpec,
+    spec: entry.kind === 'glsl'
+      ? { view: entry.defaultView, source: { type: 'glsl', fragmentShader: 'void main() {}' } }
+      : { view: entry.defaultView },
     params: entry.params,
   };
 }
 
 export function getSerializableStyles() {
-  return getAllStyles().map((style) => ({
-    id: style.id,
-    name: style.name,
-    shortLabel: style.shortLabel,
-    description: style.description,
-    ...(style.order !== undefined ? { order: style.order } : {}),
-    bloomMultiplier: style.bloomMultiplier,
-    ...(style.timeQuantizeParam ? { timeQuantizeParam: style.timeQuantizeParam } : {}),
-    params: style.params.map(({ format: _format, ...rest }) => rest),
+  return getAllStyles().map((s) => ({
+    id: s.id,
+    name: s.name,
+    shortLabel: s.shortLabel,
+    description: s.description,
+    ...(s.order !== undefined ? { order: s.order } : {}),
+    bloomMultiplier: s.bloomMultiplier,
+    ...(s.timeQuantizeParam ? { timeQuantizeParam: s.timeQuantizeParam } : {}),
+    params: s.params.map(({ format: _format, ...rest }) => rest),
   }));
 }
 
@@ -104,16 +94,13 @@ export function buildCliSchemaDocument() {
   } catch {
     designs = [];
   }
+  const styles = getSerializableStyles();
 
   return {
     schemaVersion: PROJECT_SCHEMA_VERSION,
     views: VIEW_MODES,
     lensModes: LENS_MODES,
-    artboardBounds: {
-      minSize: MIN_ASSET_SIZE,
-      maxSize: MAX_ASSET_SIZE,
-      exportMaxSize: 3840,
-    },
+    artboardBounds: { minSize: MIN_ASSET_SIZE, maxSize: MAX_ASSET_SIZE, exportMaxSize: 3840 },
     specDefaults: {
       view: DEFAULT_SCENE_SPEC.view,
       flow: DEFAULT_SCENE_SPEC.flow,
@@ -127,23 +114,13 @@ export function buildCliSchemaDocument() {
     specRules: {
       flow: FLOW_NUM_RULES,
       palette: PALETTE_KEYS,
-      routing: {
-        ...ROUTING_NUM_RULES,
-        lensMode: LENS_MODES,
-      },
-      pixel: {
-        ...PIXEL_NUM_RULES,
-        ditherMatrix: [2, 4],
-      },
-      ascii: {
-        ...ASCII_NUM_RULES,
-        fontFamily: 'non-empty string',
-        ramp: '2..32 printable ASCII chars',
-      },
+      routing: { ...ROUTING_NUM_RULES, lensMode: LENS_MODES },
+      pixel: { ...PIXEL_NUM_RULES, ditherMatrix: [2, 4] },
+      ascii: { ...ASCII_NUM_RULES, fontFamily: 'non-empty string', ramp: '2..32 printable ASCII chars' },
       crt: CRT_NUM_RULES,
-      styles: getSerializableStyles(),
+      styles,
     },
-    styles: getSerializableStyles(),
+    styles,
     designs,
     commands: ['init', 'list', 'schema', 'add', 'set', 'validate', 'serve', 'render'],
   };

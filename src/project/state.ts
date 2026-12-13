@@ -607,7 +607,7 @@ const STRING_SPEC_PATHS = new Set<string>([
   'ascii.ramp',
 ]);
 
-const SPEC_SECTIONS = new Set<string>(['flow', 'palette', 'routing', 'pixel', 'ascii', 'crt']);
+const SPEC_SECTIONS = new Set<string>(['flow', 'palette', 'routing', 'pixel', 'ascii', 'crt', 'styles']);
 
 export function applySpecPathPatch(
   baseOverrides: PartialSceneSpec,
@@ -615,23 +615,65 @@ export function applySpecPathPatch(
   rawValue: string
 ): PartialSceneSpec {
   const trimmedPath = dotPath.trim();
-  const parts = trimmedPath.split('.');
-  if (parts.length !== 2 || !parts[0] || !parts[1]) {
+  const rawParts = trimmedPath.split('.');
+
+  // Support 3-part styles.<styleId>.<paramKey> (or shorthand style.<styleId>.<paramKey>)
+  if (rawParts.length === 3 && (rawParts[0] === 'styles' || rawParts[0] === 'style')) {
+    const [, styleId, paramKey] = rawParts;
+    if (!styleId || !paramKey) {
+      throw new SpecValidationError([
+        {
+          path: trimmedPath,
+          message: 'expected styles.<styleId>.<paramKey>',
+          expected: 'e.g. styles.spiderverse.halftoneScale',
+          received: dotPath,
+        },
+      ]);
+    }
+    const trimmedVal = rawValue.trim();
+    const num = Number(trimmedVal);
+    if (trimmedVal.length === 0 || !Number.isFinite(num)) {
+      throw new SpecValidationError([
+        {
+          path: `styles.${styleId}.${paramKey}`,
+          message: 'must be a finite number',
+          expected: 'finite number',
+          received: rawValue,
+        },
+      ]);
+    }
+    const next = clonePlain(baseOverrides);
+    const prevStyles = (next.styles ?? {}) as Record<string, Record<string, number> | undefined>;
+    next.styles = {
+      ...prevStyles,
+      [styleId]: {
+        ...(prevStyles[styleId] ?? {}),
+        [paramKey]: num,
+      },
+    };
+    mergeAndValidateSpec(DEFAULT_SCENE_SPEC, next);
+    return next;
+  }
+
+  if (rawParts.length !== 2 || !rawParts[0] || !rawParts[1]) {
     throw new SpecValidationError([
       {
         path: trimmedPath || 'set',
-        message: 'expected dotted key path in <section>.<key> form',
-        expected: 'e.g. crt.bloomStrength or palette.cyan',
+        message: 'expected dotted key path in <section>.<key> or styles.<styleId>.<key> form',
+        expected: 'e.g. crt.bloomStrength, palette.cyan, or styles.spiderverse.inkStrength',
         received: dotPath,
       },
     ]);
   }
-  const [section, key] = parts;
-  if (!SPEC_SECTIONS.has(section)) {
+  const [section, key] = rawParts;
+  if (!SPEC_SECTIONS.has(section) || section === 'styles') {
     throw new SpecValidationError([
       {
         path: trimmedPath,
-        message: `unknown spec section "${section}"`,
+        message:
+          section === 'styles'
+            ? 'styles override requires 3 parts: styles.<styleId>.<paramKey>'
+            : `unknown spec section "${section}"`,
         expected: Array.from(SPEC_SECTIONS).join(' | '),
         received: section,
       },
@@ -706,6 +748,19 @@ export function buildCliRenderCommand(item: ArtboardItem, opts?: BuildCliCommand
     }
     for (const [section, sectionVal] of Object.entries(item.overrides)) {
       if (!sectionVal || typeof sectionVal !== 'object') continue;
+      if (section === 'styles') {
+        for (const [styleId, styleParams] of Object.entries(
+          sectionVal as Record<string, unknown>
+        )) {
+          if (!styleParams || typeof styleParams !== 'object') continue;
+          for (const [k, v] of Object.entries(styleParams as Record<string, unknown>)) {
+            if (typeof v === 'number' && Number.isFinite(v)) {
+              parts.push('--set', shellQuote(`styles.${styleId}.${k}=${v}`));
+            }
+          }
+        }
+        continue;
+      }
       for (const [k, v] of Object.entries(sectionVal as Record<string, unknown>)) {
         if (typeof v === 'number' || typeof v === 'string') {
           parts.push('--set', shellQuote(`${section}.${k}=${v}`));

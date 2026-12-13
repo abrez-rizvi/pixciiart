@@ -1,4 +1,14 @@
-export type ViewMode = 'amalgamation' | 'ascii' | 'pixel' | 'crt';
+import {
+  PluggableStyleId,
+  REGISTERED_STYLE_IDS,
+  getDefaultStyleParams,
+  getDefaultStyleParamsMap,
+  getStyleById,
+} from '../styles/definitions';
+import type { NumRule as StyleNumRule } from './types';
+
+export type CoreViewMode = 'amalgamation' | 'ascii' | 'pixel' | 'crt';
+export type ViewMode = CoreViewMode | PluggableStyleId;
 
 export type PointerLensMode = 'off' | 'crt' | 'pixel' | 'ascii';
 
@@ -118,6 +128,7 @@ export interface SceneSpec {
   pixel: PixelSpec;
   ascii: AsciiSpec;
   crt: CrtSpec;
+  styles: Record<string, Record<string, number>>;
 }
 
 export type DeepPartial<T> = {
@@ -189,7 +200,8 @@ export class WebGLInitError extends Error {
   }
 }
 
-export const VIEW_MODES: readonly ViewMode[] = ['amalgamation', 'ascii', 'pixel', 'crt'];
+export const CORE_VIEW_MODES: readonly CoreViewMode[] = ['amalgamation', 'ascii', 'pixel', 'crt'];
+export const VIEW_MODES: readonly ViewMode[] = [...CORE_VIEW_MODES, ...REGISTERED_STYLE_IDS];
 export const LENS_MODES: readonly PointerLensMode[] = ['off', 'crt', 'pixel', 'ascii'];
 
 export const DEFAULT_SCENE_SPEC: SceneSpec = {
@@ -251,6 +263,7 @@ export const DEFAULT_SCENE_SPEC: SceneSpec = {
     bezel: 0.85,
     phosphorFloor: 0.042,
   },
+  styles: getDefaultStyleParamsMap(),
 };
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -515,7 +528,7 @@ export const CRT_NUM_RULES: Record<keyof CrtSpec, NumRule> = {
   phosphorFloor: [0, 0.25],
 };
 
-const SPEC_KEYS = ['view', 'source', 'flow', 'palette', 'routing', 'pixel', 'ascii', 'crt'] as const;
+const SPEC_KEYS = ['view', 'source', 'flow', 'palette', 'routing', 'pixel', 'ascii', 'crt', 'styles'] as const;
 const FLOW_KEYS = Object.keys(FLOW_NUM_RULES);
 const ROUTING_KEYS = [...Object.keys(ROUTING_NUM_RULES), 'lensMode'];
 const PIXEL_KEYS = [...Object.keys(PIXEL_NUM_RULES), 'ditherMatrix'];
@@ -633,6 +646,10 @@ function cloneSource(source: SourceInput): SourceInput {
 }
 
 export function cloneSceneSpec(spec: SceneSpec): SceneSpec {
+  const clonedStyles: Record<string, Record<string, number>> = {};
+  for (const [styleId, map] of Object.entries(spec.styles)) {
+    clonedStyles[styleId] = { ...map };
+  }
   return {
     view: spec.view,
     source: cloneSource(spec.source),
@@ -642,6 +659,7 @@ export function cloneSceneSpec(spec: SceneSpec): SceneSpec {
     pixel: { ...spec.pixel },
     ascii: { ...spec.ascii },
     crt: { ...spec.crt },
+    styles: clonedStyles,
   };
 }
 
@@ -851,6 +869,58 @@ export function mergeAndValidateSpec(base: SceneSpec, partial?: unknown): SceneS
     (obj, next) => readNumMap(obj, next, CRT_NUM_RULES, 'crt', issues)
   );
 
+  const nextStyles: Record<string, Record<string, number>> = {};
+  const defaultsMap = getDefaultStyleParamsMap();
+  for (const [styleId, defMap] of Object.entries(defaultsMap)) {
+    nextStyles[styleId] = { ...defMap, ...(base.styles?.[styleId] ?? {}) };
+  }
+
+  if (partial.styles !== undefined) {
+    if (!isPlainObject(partial.styles)) {
+      issues.push({
+        path: 'styles',
+        message: 'must be a plain object mapping style ids to parameter overrides',
+        expected: 'Record<string, Record<string, number>>',
+        received: partial.styles,
+      });
+    } else {
+      for (const [styleId, rawParams] of Object.entries(partial.styles)) {
+        const styleDef = getStyleById(styleId);
+        if (!styleDef) {
+          issues.push({
+            path: `styles.${styleId}`,
+            message: 'unknown style pass',
+            expected: `one of [${REGISTERED_STYLE_IDS.join(', ')}]`,
+            received: styleId,
+          });
+          continue;
+        }
+        if (rawParams === undefined) continue;
+        if (!isPlainObject(rawParams)) {
+          issues.push({
+            path: `styles.${styleId}`,
+            message: 'style parameters must be a plain object',
+            expected: `Partial<Record<string, number>>`,
+            received: rawParams,
+          });
+          continue;
+        }
+        const allowedParamKeys = styleDef.params.map((p) => p.key);
+        checkAllowedKeys(rawParams, allowedParamKeys, `styles.${styleId}`, issues);
+        const rules: Record<string, StyleNumRule> = {};
+        for (const p of styleDef.params) {
+          rules[p.key] = [p.min, p.max, Boolean(p.integer)];
+        }
+        const targetMap = {
+          ...getDefaultStyleParams(styleDef),
+          ...(nextStyles[styleId] ?? {}),
+        };
+        readNumMap(rawParams, targetMap, rules, `styles.${styleId}`, issues);
+        nextStyles[styleId] = targetMap;
+      }
+    }
+  }
+
   if (issues.length > 0) {
     throw new SpecValidationError(issues);
   }
@@ -864,6 +934,7 @@ export function mergeAndValidateSpec(base: SceneSpec, partial?: unknown): SceneS
     pixel: nextPixel,
     ascii: nextAscii,
     crt: nextCrt,
+    styles: nextStyles,
   };
 }
 

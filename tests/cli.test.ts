@@ -102,7 +102,9 @@ describe('pixciirt CLI argument parsing, schema & ffmpeg args', () => {
   it('exposes complete schema metadata synced with engine spec rules', () => {
     const doc = buildCliSchemaDocument();
     expect(doc.schemaVersion).toBe(1);
-    expect(doc.views).toEqual(['amalgamation', 'ascii', 'pixel', 'crt']);
+    expect(doc.views).toEqual(['amalgamation', 'ascii', 'pixel', 'crt', 'spiderverse']);
+    expect(doc.styles.some((s) => s.id === 'spiderverse')).toBe(true);
+    expect(doc.specDefaults.styles.spiderverse.halftoneStrength).toBe(0.78);
     expect(doc.specRules.crt.bloomStrength).toEqual([0, 2.5]);
     expect(doc.commands).toContain('render');
     expect(doc.commands).toContain('validate');

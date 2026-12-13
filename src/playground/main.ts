@@ -21,6 +21,8 @@ import {
   createArtboardPointerState,
   createSharedCompositorRenderer,
   decayArtboardPointerState,
+  getAllStyles,
+  getStyleById,
   leaveArtboardPointer,
   quantizeRenderDpr,
   releaseArtboardPointer,
@@ -139,6 +141,7 @@ const designMenuEl = document.getElementById('design-menu') as HTMLDivElement;
 const designListEl = document.getElementById('design-list') as HTMLDivElement;
 const designDescEl = document.getElementById('design-desc') as HTMLDivElement;
 const designParamsHost = document.getElementById('design-params-host') as HTMLDivElement;
+const styleParamsHost = document.getElementById('style-params-host') as HTMLDivElement;
 const slidersHost = document.getElementById('sliders-host') as HTMLDivElement;
 const lensControlEl = document.getElementById('lens-control') as HTMLLabelElement;
 const lensSelect = document.getElementById('lens-mode') as HTMLSelectElement;
@@ -156,6 +159,20 @@ const exportBoardPngBtn = document.getElementById('export-board-png') as HTMLBut
 const copyProjectJsonBtn = document.getElementById('copy-project-json') as HTMLButtonElement;
 const copyCliCmdBtn = document.getElementById('copy-cli-cmd') as HTMLButtonElement;
 const exportStatusEl = document.getElementById('export-status') as HTMLDivElement;
+
+const viewBarEl = document.querySelector('.view-bar') as HTMLElement;
+const pluggableStyles = getAllStyles();
+for (const style of pluggableStyles) {
+  if (!viewBarEl.querySelector(`[data-view="${style.id}"]`)) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'view-btn';
+    btn.dataset.view = style.id;
+    btn.title = style.description;
+    btn.textContent = style.shortLabel;
+    viewBarEl.append(btn);
+  }
+}
 
 const viewButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('.view-btn'));
 const zoomInBtn = document.getElementById('zoom-in') as HTMLButtonElement;
@@ -189,6 +206,17 @@ function getViewportSize(): { width: number; height: number } {
 }
 
 function mergePartialSpec(base: PartialSceneSpec, patch: PartialSceneSpec): PartialSceneSpec {
+  let mergedStyles: PartialSceneSpec['styles'];
+  if (base.styles || patch.styles) {
+    mergedStyles = {};
+    for (const src of [base.styles, patch.styles]) {
+      if (!src) continue;
+      for (const [styleId, params] of Object.entries(src)) {
+        if (!params) continue;
+        mergedStyles[styleId] = { ...(mergedStyles[styleId] ?? {}), ...params };
+      }
+    }
+  }
   return {
     ...base,
     ...patch,
@@ -198,6 +226,7 @@ function mergePartialSpec(base: PartialSceneSpec, patch: PartialSceneSpec): Part
     ...(base.pixel || patch.pixel ? { pixel: { ...base.pixel, ...patch.pixel } } : {}),
     ...(base.ascii || patch.ascii ? { ascii: { ...base.ascii, ...patch.ascii } } : {}),
     ...(base.crt || patch.crt ? { crt: { ...base.crt, ...patch.crt } } : {}),
+    ...(mergedStyles ? { styles: mergedStyles } : {}),
   };
 }
 
@@ -1102,6 +1131,44 @@ function renderDesignParamsUi(item: ArtboardItem, design: DesignDefinition): voi
   }
 }
 
+function renderStyleParamsUi(spec: SceneSpec): void {
+  styleParamsHost.replaceChildren();
+  const activeStyle = getStyleById(spec.view);
+  if (!activeStyle || activeStyle.params.length === 0) {
+    styleParamsHost.hidden = true;
+    return;
+  }
+  styleParamsHost.hidden = false;
+
+  const activeValues = spec.styles[activeStyle.id] ?? {};
+  for (const param of activeStyle.params) {
+    const val = activeValues[param.key] ?? param.defaultValue;
+    const ctrl = createSliderControl({
+      label: param.label,
+      min: param.min,
+      max: param.max,
+      step: param.step,
+      initialValue: val,
+      format: param.format,
+      onInput: (num) => {
+        runSafe(() => {
+          const cur = getSelectedArtboard(project);
+          const nextOverrides = mergePartialSpec(cur.overrides, {
+            styles: { [activeStyle.id]: { [param.key]: num } },
+          });
+          const nextItem = { ...cur, overrides: nextOverrides };
+          const rt = getRuntime(cur.id);
+          resolveArtboardSpec(nextItem, rt?.mediaCanvas ?? document.createElement('canvas'));
+          project = updateArtboard(project, cur.id, { overrides: nextOverrides });
+          scheduleProjectSave();
+          if (!isPlaying) renderArtboard(nextItem, 0);
+        });
+      },
+    });
+    styleParamsHost.append(ctrl.el);
+  }
+}
+
 function syncProjectPanelUi(): void {
   const count = project.artboards.length;
   projectCountEl.textContent = `${count} ${count === 1 ? 'artboard' : 'artboards'}`;
@@ -1158,6 +1225,7 @@ function syncSelectedArtboardControls(): void {
   }
 
   renderDesignParamsUi(selected, design);
+  renderStyleParamsUi(spec);
 
   lensSelect.value = spec.routing.lensMode;
   for (const btn of viewButtons) {
@@ -1433,6 +1501,12 @@ window.addEventListener('keydown', (e) => {
   else if (e.key === '2') setActiveView('ascii');
   else if (e.key === '3') setActiveView('pixel');
   else if (e.key === '4') setActiveView('crt');
+  else if (e.key >= '5' && e.key <= '9') {
+    const styleIdx = Number(e.key) - 5;
+    if (styleIdx < pluggableStyles.length) {
+      setActiveView(pluggableStyles[styleIdx].id as ViewMode);
+    }
+  }
   else if (e.key === '[') stepDesign(-1);
   else if (e.key === ']') stepDesign(1);
   else if (e.key.toLowerCase() === 'f') fitAllArtboards();

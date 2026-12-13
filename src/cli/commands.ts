@@ -31,6 +31,7 @@ import {
   catalogEntryToDesignStub,
   findCatalogDesign,
   getDesignCatalog,
+  getSerializableStyles,
 } from './catalog';
 import { openHeadlessSession } from './cdp';
 import { AnimatedFormat, createVideoEncoderPipe, probeMediaWithFfprobe } from './ffmpeg';
@@ -58,7 +59,7 @@ export function formatCliHelp(): string {
     '  -o, --out <path>            Output path (.png | .txt | .mp4 | .webm | .gif)',
     '  --item <artboard-id>        Target specific artboard in project.json',
     '  --board                     Render full multi-artboard board',
-    '  --view, --style <mode>      amalgamation | ascii | pixel | crt',
+    '  --view, --style <mode>      amalgamation | ascii | pixel | crt | spiderverse',
     '  --size <WxH>                Exact output pixel dimensions (e.g. 1280x720)',
     '  -t, --time <sec>            Start timestamp in seconds (default: 0)',
     '  --duration <sec>            Duration for mp4/webm/gif (default: 4)',
@@ -317,9 +318,13 @@ async function cmdInit(args: ParsedCliArgs): Promise<number> {
 
 async function cmdList(args: ParsedCliArgs): Promise<number> {
   const designs = getDesignCatalog();
-  const payload = { ok: true, views: VIEW_MODES, designs };
+  const styles = getSerializableStyles();
+  const payload = { ok: true, views: VIEW_MODES, styles, designs };
   const lines = [
     `Views: ${VIEW_MODES.join(', ')}`,
+    '',
+    'Pluggable Styles:',
+    ...styles.map((s) => `  ${s.id.padEnd(20)} ${s.name} - ${s.description}`),
     '',
     'Designs:',
     ...designs.map(

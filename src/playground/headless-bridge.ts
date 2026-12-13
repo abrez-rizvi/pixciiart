@@ -10,7 +10,9 @@ import {
   ShaderCompileError,
   ViewMode,
   createSharedCompositorRenderer,
+  getStyleById,
   mergeAndValidateSpec,
+  quantizeStyleTime,
 } from '../engine/index';
 import { getProjectBounds, getSelectedArtboard, parseProjectSpec } from '../project/state';
 import type { ArtboardItem, ProjectSpec } from '../project/types';
@@ -132,13 +134,17 @@ export function initHeadlessBridge(): void {
     }) => void;
   }> => {
     const design = resolveDesign(item);
-    await design.prepareForRender?.(time, true);
-
+    const activeView = viewOverride ?? item.view;
     const spec = buildDesignSpec(design, item.params, {
-      viewOverride: viewOverride ?? item.view,
+      viewOverride: activeView,
       mediaCanvas,
       specOverrides: item.overrides,
     });
+    const activeStyle = getStyleById(activeView);
+    const effectiveTime = activeStyle
+      ? quantizeStyleTime(time, activeStyle, spec.styles[activeStyle.id])
+      : time;
+    await design.prepareForRender?.(effectiveTime, true);
 
     const onBeforeRender =
       design.kind === 'canvas' && design.renderCanvas

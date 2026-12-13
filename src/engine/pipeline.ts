@@ -8,6 +8,9 @@ import bloomExtractFragSrc from './shaders/bloomExtract.frag.glsl?raw';
 import bloomBlurFragSrc from './shaders/bloomBlur.frag.glsl?raw';
 import copyFragSrc from './shaders/copy.frag.glsl?raw';
 import crtCompositeFragSrc from './shaders/crtComposite.frag.glsl?raw';
+import { getStyleById, quantizeStyleTime } from '../styles/definitions';
+import { getStyleFragmentShader } from '../styles/shaders';
+import type { StyleDefinition } from '../styles/types';
 import { rgbaBufferToAsciiText } from './ascii-export';
 
 import {
@@ -21,13 +24,13 @@ import {
   screenToCellCoords,
 } from './font-atlas';
 import {
+  CoreViewMode,
   EngineMetrics,
   MediaElementSource,
   NormalizedPinnedCell,
   PaletteSpec,
   SceneSpec,
   ShaderCompileError,
-  ViewMode,
   WebGLInitError,
   hexToRgbFloat,
   parseShaderInfoLog,
@@ -100,7 +103,7 @@ export interface PipelineOptions {
   onBeforeRender?: (info: BeforeRenderInfo) => void;
 }
 
-const VIEW_TO_INT: Record<ViewMode, number> = {
+const VIEW_TO_INT: Record<CoreViewMode, number> = {
   amalgamation: 0,
   ascii: 1,
   pixel: 2,
@@ -140,6 +143,7 @@ export class AmalgamationPipeline {
   private fbos: PipelineFbos | null = null;
   private readonly fboCache = new Map<string, PipelineFbos>();
   private readonly customGlslCache = new Map<string, CompiledProgram>();
+  private readonly styleProgramCache = new Map<string, CompiledProgram>();
   private readonly fontAtlasCache = new Map<string, { tex: WebGLTexture; glyphAspect: number }>();
 
   private fontAtlasTex: WebGLTexture | null = null;
@@ -594,8 +598,9 @@ export class AmalgamationPipeline {
     }
 
     this.resizeIfNeeded();
+    const effectiveTime = this.getEffectiveTime();
     this.onBeforeRender?.({
-      time: this.simTime,
+      time: effectiveTime,
       dt,
       width: this.gridMetrics.canvasW,
       height: this.gridMetrics.canvasH,
@@ -855,8 +860,9 @@ export class AmalgamationPipeline {
     }
 
     this.resizeIfNeeded();
+    const effectiveTime = this.getEffectiveTime();
     this.onBeforeRender?.({
-      time: this.simTime,
+      time: effectiveTime,
       dt,
       width: this.gridMetrics.canvasW,
       height: this.gridMetrics.canvasH,
@@ -871,7 +877,31 @@ export class AmalgamationPipeline {
     this.renderPasses();
   }
 
+  private getEffectiveTime(): number {
+    const activeStyle = getStyleById(this.spec.view);
+    if (activeStyle) {
+      return quantizeStyleTime(this.simTime, activeStyle, this.spec.styles[activeStyle.id]);
+    }
+    return this.simTime;
+  }
+
+  private getOrCompileStyleProgram(styleId: string): CompiledProgram {
+    const cached = this.styleProgramCache.get(styleId);
+    if (cached) return cached;
+    const fragSrc = getStyleFragmentShader(styleId);
+    if (!fragSrc) {
+      throw new WebGLInitError(`Missing fragment shader for pluggable style "${styleId}"`);
+    }
+    const prog = this.linkFragmentProgram(fragSrc, `style-${styleId}.frag`);
+    this.styleProgramCache.set(styleId, prog);
+    return prog;
+  }
+
   private getEffectiveBloomStrength(): number {
+    const activeStyle = getStyleById(this.spec.view);
+    if (activeStyle) {
+      return this.spec.crt.bloomStrength * activeStyle.bloomMultiplier;
+    }
     const isCrtView = this.spec.view === 'amalgamation' || this.spec.view === 'crt';
     const bloomMult = isCrtView ? 1.0 : this.spec.view === 'ascii' ? 0.72 : 0.2;
     return this.spec.crt.bloomStrength * bloomMult;
@@ -890,36 +920,43 @@ export class AmalgamationPipeline {
 
     const w = this.gridMetrics.canvasW;
     const h = this.gridMetrics.canvasH;
+    const renderTime = this.getEffectiveTime();
+    const activeStyle = getStyleById(this.spec.view);
 
     // 1. Source Pass
-    this.renderSourcePass(fbos, w, h);
+    this.renderSourcePass(fbos, w, h, renderTime);
 
-    // 2. Macro-Pixel & Dither Pass
-    if (this.spec.view === 'amalgamation' || this.spec.view === 'pixel') {
-      this.renderPixelPass(fbos, w, h);
-    }
+    if (activeStyle) {
+      // Pluggable Style Pass (writes stylized output into fbos.pixel)
+      this.renderStylePass(activeStyle, fbos, w, h, renderTime);
+    } else {
+      // 2. Macro-Pixel & Dither Pass
+      if (this.spec.view === 'amalgamation' || this.spec.view === 'pixel') {
+        this.renderPixelPass(fbos, w, h, renderTime);
+      }
 
-    // 3. Dense ASCII Pass
-    if (this.spec.view === 'amalgamation' || this.spec.view === 'ascii') {
-      this.renderAsciiPass(fbos, w, h);
+      // 3. Dense ASCII Pass
+      if (this.spec.view === 'amalgamation' || this.spec.view === 'ascii') {
+        this.renderAsciiPass(fbos, w, h, renderTime);
+      }
     }
 
     // 4a. Amalgamation / View Mix + Pinned Cell Pass
-    this.renderMixPass(fbos, w, h);
+    this.renderMixPass(fbos, w, h, Boolean(activeStyle));
 
     // 4b. Multi-scale Bloom Pass
     const effectiveBloom = this.getEffectiveBloomStrength();
     if (effectiveBloom > 0.001) {
-      this.renderBloomPasses(fbos);
+      this.renderBloomPasses(fbos, activeStyle);
     }
 
     // 4c. Final CRT / Display Composite Pass
-    this.renderCrtPass(fbos, w, h, effectiveBloom);
+    this.renderCrtPass(fbos, w, h, effectiveBloom, activeStyle);
 
     gl.bindVertexArray(null);
   }
 
-  private renderSourcePass(fbos: PipelineFbos, w: number, h: number): void {
+  private renderSourcePass(fbos: PipelineFbos, w: number, h: number, renderTime: number): void {
     const gl = this.gl;
     gl.bindFramebuffer(gl.FRAMEBUFFER, fbos.source.fbo);
     gl.viewport(0, 0, w, h);
@@ -928,7 +965,7 @@ export class AmalgamationPipeline {
     if (src.type === 'builtin') {
       const p = this.flowProgram;
       gl.useProgram(p.program);
-      this.set1f(p, 'u_time', this.simTime);
+      this.set1f(p, 'u_time', renderTime);
       this.set2f(p, 'u_resolution', w, h);
       this.set4f(
         p,
@@ -956,7 +993,7 @@ export class AmalgamationPipeline {
     if (src.type === 'glsl' && this.customGlslProgram) {
       const p = this.customGlslProgram;
       gl.useProgram(p.program);
-      this.set1f(p, 'u_time', this.simTime);
+      this.set1f(p, 'u_time', renderTime);
       this.set2f(p, 'u_resolution', w, h);
       this.set2f(p, 'u_pointerVel', this.pointerVelU, this.pointerVelV);
       this.bindAdaptivePointer(p);
@@ -1045,7 +1082,45 @@ export class AmalgamationPipeline {
     }
   }
 
-  private renderPixelPass(fbos: PipelineFbos, w: number, h: number): void {
+  private renderStylePass(
+    style: StyleDefinition,
+    fbos: PipelineFbos,
+    w: number,
+    h: number,
+    renderTime: number
+  ): void {
+    const gl = this.gl;
+    const p = this.getOrCompileStyleProgram(style.id);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbos.pixel.fbo);
+    gl.viewport(0, 0, w, h);
+    gl.useProgram(p.program);
+
+    this.bindTex(p, 'u_sourceTex', 0, fbos.source.tex);
+    this.set2f(p, 'u_resolution', w, h);
+    this.set1f(p, 'u_dpr', this.dpr);
+    this.set1f(p, 'u_time', renderTime);
+    this.set4f(
+      p,
+      'u_pointer',
+      this.pointerU,
+      this.pointerV,
+      this.pointerActive ? 1 : 0,
+      this.pointerDown ? 1 : 0
+    );
+    this.bindRipples(p);
+    this.bindPalette(p);
+
+    const styleValues = this.spec.styles[style.id] ?? {};
+    for (const paramDef of style.params) {
+      const raw = styleValues[paramDef.key];
+      const val = typeof raw === 'number' && Number.isFinite(raw) ? raw : paramDef.defaultValue;
+      this.set1f(p, paramDef.uniform, val);
+    }
+
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+
+  private renderPixelPass(fbos: PipelineFbos, w: number, h: number, renderTime: number): void {
     const gl = this.gl;
     const p = this.pixelProgram;
     gl.bindFramebuffer(gl.FRAMEBUFFER, fbos.pixel.fbo);
@@ -1055,7 +1130,7 @@ export class AmalgamationPipeline {
     this.bindTex(p, 'u_sourceTex', 0, fbos.source.tex);
     this.set2f(p, 'u_resolution', w, h);
     this.set1f(p, 'u_dpr', this.dpr);
-    this.set1f(p, 'u_time', this.simTime);
+    this.set1f(p, 'u_time', renderTime);
 
     this.set1f(p, 'u_pixelSize', this.spec.pixel.pixelSize);
     this.set1f(p, 'u_ditherStrength', this.spec.pixel.ditherStrength);
@@ -1069,7 +1144,7 @@ export class AmalgamationPipeline {
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
 
-  private renderAsciiPass(fbos: PipelineFbos, w: number, h: number): void {
+  private renderAsciiPass(fbos: PipelineFbos, w: number, h: number, renderTime: number): void {
     const gl = this.gl;
     const p = this.asciiProgram;
     gl.bindFramebuffer(gl.FRAMEBUFFER, fbos.ascii.fbo);
@@ -1083,7 +1158,7 @@ export class AmalgamationPipeline {
 
     this.set1f(p, 'u_cols', this.gridMetrics.cols);
     this.set1f(p, 'u_rows', this.gridMetrics.rows);
-    this.set1f(p, 'u_time', this.simTime);
+    this.set1f(p, 'u_time', renderTime);
 
     const rampLoc = p.uniforms.get('u_rampChars');
     if (rampLoc) {
@@ -1104,7 +1179,12 @@ export class AmalgamationPipeline {
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
 
-  private renderMixPass(fbos: PipelineFbos, w: number, h: number): void {
+  private renderMixPass(
+    fbos: PipelineFbos,
+    w: number,
+    h: number,
+    usePluggableStyle: boolean
+  ): void {
     const gl = this.gl;
     const p = this.mixProgram;
     gl.bindFramebuffer(gl.FRAMEBUFFER, fbos.preCrt.fbo);
@@ -1120,7 +1200,10 @@ export class AmalgamationPipeline {
     this.bindTex(p, 'u_pinnedCharTex', 4, this.pinnedCharTex);
     this.bindTex(p, 'u_pinnedColorTex', 5, this.pinnedColorTex);
 
-    this.set1i(p, 'u_view', VIEW_TO_INT[this.spec.view]);
+    const viewInt = usePluggableStyle
+      ? VIEW_TO_INT.pixel
+      : VIEW_TO_INT[this.spec.view as CoreViewMode];
+    this.set1i(p, 'u_view', viewInt);
     this.set2f(p, 'u_resolution', w, h);
     this.set1f(p, 'u_cols', this.gridMetrics.cols);
     this.set1f(p, 'u_rows', this.gridMetrics.rows);
@@ -1148,7 +1231,7 @@ export class AmalgamationPipeline {
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
 
-  private renderBloomPasses(fbos: PipelineFbos): void {
+  private renderBloomPasses(fbos: PipelineFbos, activeStyle?: StyleDefinition): void {
     const gl = this.gl;
     const halfA = fbos.bloomHalfA;
     const halfB = fbos.bloomHalfB;
@@ -1161,8 +1244,9 @@ export class AmalgamationPipeline {
     gl.viewport(0, 0, halfA.width, halfA.height);
     gl.useProgram(ext.program);
     this.bindTex(ext, 'u_inputTex', 0, fbos.preCrt.tex);
-    const bloomThreshold =
-      this.spec.view === 'ascii'
+    const bloomThreshold = activeStyle
+      ? Math.max(0.14, this.spec.crt.bloomThreshold * (activeStyle.bloomThresholdScale ?? 1.0))
+      : this.spec.view === 'ascii'
         ? Math.max(0.14, this.spec.crt.bloomThreshold * 0.58)
         : this.spec.crt.bloomThreshold;
     this.set1f(ext, 'u_threshold', bloomThreshold);
@@ -1206,7 +1290,8 @@ export class AmalgamationPipeline {
     fbos: PipelineFbos,
     w: number,
     h: number,
-    effectiveBloom: number
+    effectiveBloom: number,
+    activeStyle?: StyleDefinition
   ): void {
     const gl = this.gl;
     const p = this.crtProgram;
@@ -1219,6 +1304,11 @@ export class AmalgamationPipeline {
     this.bindTex(p, 'u_bloomWideTex', 2, fbos.bloomQuarterA.tex);
 
     const isCrtView = this.spec.view === 'amalgamation' || this.spec.view === 'crt';
+    const vignetteScale = activeStyle
+      ? (activeStyle.vignetteScale ?? 0.2)
+      : isCrtView
+        ? 1.0
+        : 0.2;
 
     this.set2f(p, 'u_resolution', w, h);
     this.set1f(p, 'u_bloomStrength', effectiveBloom);
@@ -1226,7 +1316,7 @@ export class AmalgamationPipeline {
     this.set1f(p, 'u_phosphorMask', isCrtView ? this.spec.crt.phosphorMask : 0);
     this.set1f(p, 'u_chromaticAberration', isCrtView ? this.spec.crt.chromaticAberration : 0);
     this.set1f(p, 'u_curvature', this.getActiveCurvature());
-    this.set1f(p, 'u_vignette', isCrtView ? this.spec.crt.vignette : this.spec.crt.vignette * 0.2);
+    this.set1f(p, 'u_vignette', this.spec.crt.vignette * vignetteScale);
     this.set1f(p, 'u_bezel', isCrtView ? this.spec.crt.bezel : 0);
     this.set1f(p, 'u_phosphorFloor', isCrtView ? this.spec.crt.phosphorFloor : 0);
 
@@ -1260,7 +1350,7 @@ export class AmalgamationPipeline {
     gl.bindVertexArray(this.vao);
     gl.disable(gl.DEPTH_TEST);
     gl.disable(gl.BLEND);
-    this.renderSourcePass(fbos, w, h);
+    this.renderSourcePass(fbos, w, h, this.simTime);
 
     const readbackTarget = this.createFramebuffer(cols, rows, false, gl.LINEAR);
     const pixels = new Uint8Array(cols * rows * 4);
@@ -1436,6 +1526,10 @@ export class AmalgamationPipeline {
       gl.deleteProgram(cachedProg.program);
     }
     this.customGlslCache.clear();
+    for (const styleProg of this.styleProgramCache.values()) {
+      gl.deleteProgram(styleProg.program);
+    }
+    this.styleProgramCache.clear();
     this.customGlslProgram = null;
     gl.deleteShader(this.vertShader);
     gl.deleteVertexArray(this.vao);

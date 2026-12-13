@@ -695,11 +695,17 @@
         align-items: center;
         gap: 4px;
         max-width: calc(100vw - 16px);
+        overflow-x: auto;
+        scrollbar-width: none;
         padding: 4px;
         border-radius: 999px;
         border: 1px solid var(--border);
         background: var(--panel);
         backdrop-filter: blur(10px);
+      }
+
+      .view-bar::-webkit-scrollbar {
+        display: none;
       }
 
       .view-btn {
@@ -790,8 +796,8 @@
         }
 
         .view-btn {
-          font-size: 11px;
-          padding: 7px 9px;
+          font-size: 10.5px;
+          padding: 6px 7px;
         }
 
         .zoom-bar {
@@ -942,6 +948,7 @@
         </label>
 
         <div class="drawer-section-title">Tuning</div>
+        <div id="style-params-host" class="design-params" hidden></div>
         <div id="sliders-host"></div>
 
         <button id="reset-spec" class="chip-btn" type="button">Reset Defaults</button>

@@ -17,6 +17,7 @@ import {
 } from '../engine/types';
 import { MAX_ASSET_SIZE, MIN_ASSET_SIZE } from '../playground/viewport';
 import { PROJECT_SCHEMA_VERSION } from '../project/types';
+import { getAllStyles } from '../styles/definitions';
 
 export interface DesignCatalogEntry {
   id: string;
@@ -83,6 +84,19 @@ export function catalogEntryToDesignStub(entry: DesignCatalogEntry): DesignDefin
   };
 }
 
+export function getSerializableStyles() {
+  return getAllStyles().map((style) => ({
+    id: style.id,
+    name: style.name,
+    shortLabel: style.shortLabel,
+    description: style.description,
+    ...(style.order !== undefined ? { order: style.order } : {}),
+    bloomMultiplier: style.bloomMultiplier,
+    ...(style.timeQuantizeParam ? { timeQuantizeParam: style.timeQuantizeParam } : {}),
+    params: style.params.map(({ format: _format, ...rest }) => rest),
+  }));
+}
+
 export function buildCliSchemaDocument() {
   let designs: readonly DesignCatalogEntry[] = [];
   try {
@@ -108,6 +122,7 @@ export function buildCliSchemaDocument() {
       pixel: DEFAULT_SCENE_SPEC.pixel,
       ascii: DEFAULT_SCENE_SPEC.ascii,
       crt: DEFAULT_SCENE_SPEC.crt,
+      styles: DEFAULT_SCENE_SPEC.styles,
     },
     specRules: {
       flow: FLOW_NUM_RULES,
@@ -126,7 +141,9 @@ export function buildCliSchemaDocument() {
         ramp: '2..32 printable ASCII chars',
       },
       crt: CRT_NUM_RULES,
+      styles: getSerializableStyles(),
     },
+    styles: getSerializableStyles(),
     designs,
     commands: ['init', 'list', 'schema', 'add', 'set', 'validate', 'serve', 'render'],
   };

@@ -179,6 +179,16 @@ export function createAmalgamationEngine(
 }
 
 export * from './types';
+export type { PluggableStyleId } from '../styles/definitions';
+export {
+  getAllStyles,
+  getDefaultStyleParams,
+  getDefaultStyleParamsMap,
+  getStyleById,
+  isPluggableStyle,
+  quantizeStyleTime,
+} from '../styles/definitions';
+export type { StyleDefinition, StyleParamDef } from '../styles/types';
 export type { AsciiTextOptions } from './ascii-export';
 export { rgbaBufferToAsciiText } from './ascii-export';
 export type {

@@ -139,6 +139,10 @@ describe('Design registry & authoring surface', () => {
     expect(playingOverride.width).toBeUndefined();
     expect(playingOverride.params).toEqual({});
     expect(playingOverride.warnings).toHaveLength(3);
+
+    const multi = parsePreviewParams('?designs=event-horizon, tactical-sonar ,chrome-mask');
+    expect(multi.designIds).toEqual(['event-horizon', 'tactical-sonar', 'chrome-mask']);
+    expect(multi.warnings).toEqual([]);
   });
 
   it('applies fixed design asset dimensions cleanly in viewport state', () => {

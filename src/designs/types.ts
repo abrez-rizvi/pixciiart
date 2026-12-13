@@ -191,6 +191,7 @@ export function clampParamValues(
 export interface BuildDesignSpecOptions {
   viewOverride?: ViewMode;
   mediaCanvas?: HTMLCanvasElement;
+  specOverrides?: PartialSceneSpec;
 }
 
 export function buildDesignSpec(
@@ -226,9 +227,10 @@ export function buildDesignSpec(
     };
   }
 
-  return mergeAndValidateSpec(DEFAULT_SCENE_SPEC, {
+  const baseSpec = mergeAndValidateSpec(DEFAULT_SCENE_SPEC, {
     ...design.spec,
     view: targetView,
     ...(nextSource !== undefined ? { source: nextSource } : {}),
   });
+  return options?.specOverrides ? mergeAndValidateSpec(baseSpec, options.specOverrides) : baseSpec;
 }

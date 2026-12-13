@@ -3,6 +3,7 @@ import { MAX_ASSET_SIZE, MIN_ASSET_SIZE } from './viewport';
 
 export interface PreviewUrlParams {
   designId?: string;
+  designIds?: string[];
   view?: ViewMode;
   time?: number;
   autoplay?: boolean;
@@ -46,6 +47,19 @@ export function parsePreviewParams(search: string): PreviewUrlParams {
   const design = query.get('design')?.trim();
   if (design) {
     result.designId = design;
+  }
+
+  const designsRaw = query.get('designs');
+  if (designsRaw !== null) {
+    const parsedIds = designsRaw
+      .split(',')
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0);
+    if (parsedIds.length > 0) {
+      result.designIds = parsedIds;
+    } else {
+      result.warnings.push(`Ignored empty URL designs="${designsRaw}"`);
+    }
   }
 
   const viewRaw = query.get('view')?.trim().toLowerCase();

@@ -181,6 +181,21 @@ export function createAmalgamationEngine(
 export * from './types';
 export type { AsciiTextOptions } from './ascii-export';
 export { rgbaBufferToAsciiText } from './ascii-export';
+export type {
+  ArtboardPointerState,
+  SharedCompositorRenderer,
+  SharedRenderJob,
+} from './shared-renderer';
+export {
+  createArtboardPointerState,
+  createSharedCompositorRenderer,
+  decayArtboardPointerState,
+  leaveArtboardPointer,
+  quantizeRenderDpr,
+  releaseArtboardPointer,
+  triggerArtboardPointerDown,
+  updateArtboardPointerMove,
+} from './shared-renderer';
 export type { GridMetrics } from './font-atlas';
 export {
   ATLAS_COLS,

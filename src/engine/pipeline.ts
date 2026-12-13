@@ -74,11 +74,29 @@ export interface BeforeRenderInfo {
   pointer: readonly [number, number, number, number];
 }
 
+export interface ExternalRipple {
+  u: number;
+  v: number;
+  age: number;
+  strength: number;
+}
+
+export interface ExternalPointerState {
+  u: number;
+  v: number;
+  active: boolean;
+  down: boolean;
+  velU: number;
+  velV: number;
+  ripples: readonly ExternalRipple[];
+}
+
 export interface PipelineOptions {
   fixedSize?: { width: number; height: number; dpr?: number };
   preserveDrawingBuffer?: boolean;
   initialTime?: number;
   releaseContextOnDestroy?: boolean;
+  attachPointerListeners?: boolean;
   onBeforeRender?: (info: BeforeRenderInfo) => void;
 }
 
@@ -113,15 +131,18 @@ export class AmalgamationPipeline {
   private readonly bloomBlurProgram: CompiledProgram;
   private readonly copyProgram: CompiledProgram;
   private readonly crtProgram: CompiledProgram;
-  private readonly fixedSize?: { width: number; height: number; dpr?: number };
+  private fixedSize?: { width: number; height: number; dpr?: number };
   private readonly releaseContextOnDestroy: boolean;
-  private readonly onBeforeRender?: (info: BeforeRenderInfo) => void;
+  private onBeforeRender?: (info: BeforeRenderInfo) => void;
   private customGlslProgram: CompiledProgram | null = null;
   private customGlslSource = '';
 
   private fbos: PipelineFbos | null = null;
+  private readonly fboCache = new Map<string, PipelineFbos>();
+  private readonly customGlslCache = new Map<string, CompiledProgram>();
+  private readonly fontAtlasCache = new Map<string, { tex: WebGLTexture; glyphAspect: number }>();
 
-  private fontAtlasTex: WebGLTexture;
+  private fontAtlasTex: WebGLTexture | null = null;
   private mediaTex: WebGLTexture;
   private pinnedCharTex: WebGLTexture;
   private pinnedColorTex: WebGLTexture;
@@ -234,7 +255,6 @@ export class AmalgamationPipeline {
     this.copyProgram = this.linkFragmentProgram(copyFragSrc, 'copy.frag');
     this.crtProgram = this.linkFragmentProgram(crtCompositeFragSrc, 'crtComposite.frag');
 
-    this.fontAtlasTex = this.createTexture(gl.LINEAR, gl.CLAMP_TO_EDGE);
     this.mediaTex = this.createTexture(gl.LINEAR, gl.CLAMP_TO_EDGE);
     this.pinnedCharTex = this.createTexture(gl.NEAREST, gl.CLAMP_TO_EDGE);
     this.pinnedColorTex = this.createTexture(gl.NEAREST, gl.CLAMP_TO_EDGE);
@@ -269,10 +289,12 @@ export class AmalgamationPipeline {
       this.pointerDown = false;
     };
 
-    canvas.addEventListener('pointermove', this.onPointerMoveBound, { passive: true });
-    canvas.addEventListener('pointerdown', this.onPointerDownBound, { passive: true });
-    window.addEventListener('pointerup', this.onPointerUpBound, { passive: true });
-    canvas.addEventListener('pointerleave', this.onPointerLeaveBound, { passive: true });
+    if (options?.attachPointerListeners !== false) {
+      canvas.addEventListener('pointermove', this.onPointerMoveBound, { passive: true });
+      canvas.addEventListener('pointerdown', this.onPointerDownBound, { passive: true });
+      window.addEventListener('pointerup', this.onPointerUpBound, { passive: true });
+      canvas.addEventListener('pointerleave', this.onPointerLeaveBound, { passive: true });
+    }
   }
 
   private compileShader(type: number, source: string, name: string): WebGLShader {
@@ -406,11 +428,17 @@ export class AmalgamationPipeline {
     return null;
   }
 
-  private destroyFbos(): void {
-    if (!this.fbos) return;
-    for (const target of Object.values(this.fbos)) {
+  private destroyFboSet(targetSet: PipelineFbos): void {
+    for (const target of Object.values(targetSet)) {
       this.destroyFramebuffer(target);
     }
+  }
+
+  private destroyFbos(): void {
+    for (const targetSet of this.fboCache.values()) {
+      this.destroyFboSet(targetSet);
+    }
+    this.fboCache.clear();
     this.fbos = null;
   }
 
@@ -431,10 +459,24 @@ export class AmalgamationPipeline {
   private rebuildFontAtlasIfNeeded(): void {
     const { fontFamily, cellHeight } = this.spec.ascii;
     if (
+      this.fontAtlasTex &&
       this.atlasFontFamily === fontFamily &&
       this.atlasCellHeight === cellHeight &&
       Math.abs(this.atlasDpr - this.dpr) < 0.05
     ) {
+      return;
+    }
+
+    const key = `${fontFamily}|${cellHeight}|${this.dpr.toFixed(2)}`;
+    const cached = this.fontAtlasCache.get(key);
+    if (cached) {
+      this.fontAtlasCache.delete(key);
+      this.fontAtlasCache.set(key, cached);
+      this.fontAtlasTex = cached.tex;
+      this.glyphAspect = cached.glyphAspect;
+      this.atlasFontFamily = fontFamily;
+      this.atlasCellHeight = cellHeight;
+      this.atlasDpr = this.dpr;
       return;
     }
 
@@ -445,12 +487,25 @@ export class AmalgamationPipeline {
     this.atlasDpr = this.dpr;
 
     const gl = this.gl;
-    gl.bindTexture(gl.TEXTURE_2D, this.fontAtlasTex);
+    const tex = this.createTexture(gl.LINEAR, gl.CLAMP_TO_EDGE);
+    gl.bindTexture(gl.TEXTURE_2D, tex);
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, atlas.canvas);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+
+    this.fontAtlasCache.set(key, { tex, glyphAspect: atlas.glyphAspect });
+    this.fontAtlasTex = tex;
+
+    if (this.fontAtlasCache.size > 16) {
+      const oldestKey = this.fontAtlasCache.keys().next().value as string | undefined;
+      if (oldestKey !== undefined && oldestKey !== key) {
+        const oldest = this.fontAtlasCache.get(oldestKey);
+        this.fontAtlasCache.delete(oldestKey);
+        if (oldest) gl.deleteTexture(oldest.tex);
+      }
+    }
   }
 
   private syncAsciiRamp(): void {
@@ -462,15 +517,105 @@ export class AmalgamationPipeline {
     if (nextSpec.source.type !== 'glsl') {
       return;
     }
-    if (this.customGlslProgram && this.customGlslSource === nextSpec.source.fragmentShader) {
+    const srcCode = nextSpec.source.fragmentShader;
+    if (this.customGlslProgram && this.customGlslSource === srcCode) {
       return;
     }
-    const nextProg = this.linkFragmentProgram(nextSpec.source.fragmentShader, 'customSource.frag');
-    if (this.customGlslProgram) {
-      this.gl.deleteProgram(this.customGlslProgram.program);
+    const cached = this.customGlslCache.get(srcCode);
+    if (cached) {
+      this.customGlslCache.delete(srcCode);
+      this.customGlslCache.set(srcCode, cached);
+      this.customGlslProgram = cached;
+      this.customGlslSource = srcCode;
+      return;
     }
+
+    const nextProg = this.linkFragmentProgram(srcCode, 'customSource.frag');
+    this.customGlslCache.set(srcCode, nextProg);
     this.customGlslProgram = nextProg;
-    this.customGlslSource = nextSpec.source.fragmentShader;
+    this.customGlslSource = srcCode;
+
+    if (this.customGlslCache.size > 24) {
+      const oldestKey = this.customGlslCache.keys().next().value as string | undefined;
+      if (oldestKey !== undefined && oldestKey !== srcCode) {
+        const oldest = this.customGlslCache.get(oldestKey);
+        this.customGlslCache.delete(oldestKey);
+        if (oldest) this.gl.deleteProgram(oldest.program);
+      }
+    }
+  }
+
+  setFixedSize(width: number, height: number, dpr = 1): void {
+    this.assertAlive();
+    this.fixedSize = { width, height, dpr };
+  }
+
+  setBeforeRender(fn?: (info: BeforeRenderInfo) => void): void {
+    this.assertAlive();
+    this.onBeforeRender = fn;
+  }
+
+  setPointerState(state: ExternalPointerState): void {
+    this.assertAlive();
+    this.pointerU = state.u;
+    this.pointerV = state.v;
+    this.pointerActive = state.active;
+    this.pointerDown = state.down;
+    this.pointerVelU = state.velU;
+    this.pointerVelV = state.velV;
+    for (let i = 0; i < this.ripples.length; i++) {
+      const src = state.ripples[i];
+      const dst = this.ripples[i];
+      if (src) {
+        dst.u = src.u;
+        dst.v = src.v;
+        dst.age = src.age;
+        dst.strength = src.strength;
+      } else {
+        dst.strength = 0;
+      }
+    }
+  }
+
+  renderAt(simTime: number, dtSeconds: number, frameDurationMs?: number): void {
+    this.assertAlive();
+    const dt = Math.max(0, Math.min(0.1, Number.isFinite(dtSeconds) ? dtSeconds : 0));
+    this.simTime = Math.max(0, Number.isFinite(simTime) ? simTime : 0);
+
+    const sampleMs =
+      frameDurationMs !== undefined && frameDurationMs > 0
+        ? frameDurationMs
+        : dt > 0
+          ? dt * 1000
+          : 0;
+    if (sampleMs > 0) {
+      this.frameMsSmoothed = this.frameMsSmoothed * 0.9 + sampleMs * 0.1;
+      this.fpsSmoothed = 1000 / Math.max(0.5, this.frameMsSmoothed);
+    }
+
+    this.resizeIfNeeded();
+    this.onBeforeRender?.({
+      time: this.simTime,
+      dt,
+      width: this.gridMetrics.canvasW,
+      height: this.gridMetrics.canvasH,
+      pointer: [
+        this.pointerU,
+        this.pointerV,
+        this.pointerActive ? 1 : 0,
+        this.pointerDown ? 1 : 0,
+      ],
+    });
+    this.syncPinnedCellTextures();
+    this.renderPasses();
+  }
+
+  getCacheStats(): { fboSets: number; glslPrograms: number; fontAtlases: number } {
+    return {
+      fboSets: this.fboCache.size,
+      glslPrograms: this.customGlslCache.size,
+      fontAtlases: this.fontAtlasCache.size,
+    };
   }
 
   updateSpec(nextSpec: SceneSpec): void {
@@ -496,6 +641,9 @@ export class AmalgamationPipeline {
 
   setPinnedCells(cells: NormalizedPinnedCell[]): void {
     this.assertAlive();
+    if (cells.length === 0 && this.pinnedCells.length === 0) {
+      return;
+    }
     this.pinnedCells = cells;
     this.pinnedDirty = true;
   }
@@ -568,15 +716,22 @@ export class AmalgamationPipeline {
   }
 
   private reallocateFbos(w: number, h: number): void {
-    const gl = this.gl;
-    this.destroyFbos();
+    const key = `${w}x${h}`;
+    const cached = this.fboCache.get(key);
+    if (cached) {
+      this.fboCache.delete(key);
+      this.fboCache.set(key, cached);
+      this.fbos = cached;
+      return;
+    }
 
+    const gl = this.gl;
     const hw = Math.max(1, Math.floor(w * 0.5));
     const hh = Math.max(1, Math.floor(h * 0.5));
     const qw = Math.max(1, Math.floor(w * 0.25));
     const qh = Math.max(1, Math.floor(h * 0.25));
 
-    this.fbos = {
+    const nextFbos: PipelineFbos = {
       source: this.createFramebuffer(w, h, true, gl.LINEAR),
       pixel: this.createFramebuffer(w, h, false, gl.NEAREST),
       ascii: this.createFramebuffer(w, h, false, gl.LINEAR),
@@ -587,6 +742,17 @@ export class AmalgamationPipeline {
       bloomQuarterB: this.createFramebuffer(qw, qh, true, gl.LINEAR),
     };
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+
+    this.fboCache.set(key, nextFbos);
+    this.fbos = nextFbos;
+    if (this.fboCache.size > 12) {
+      const oldestKey = this.fboCache.keys().next().value as string | undefined;
+      if (oldestKey !== undefined && oldestKey !== key) {
+        const oldest = this.fboCache.get(oldestKey);
+        this.fboCache.delete(oldestKey);
+        if (oldest) this.destroyFboSet(oldest);
+      }
+    }
   }
 
   private syncPinnedCellTextures(): void {
@@ -911,7 +1077,9 @@ export class AmalgamationPipeline {
     gl.useProgram(p.program);
 
     this.bindTex(p, 'u_sourceTex', 0, fbos.source.tex);
-    this.bindTex(p, 'u_fontAtlasTex', 1, this.fontAtlasTex);
+    if (this.fontAtlasTex) {
+      this.bindTex(p, 'u_fontAtlasTex', 1, this.fontAtlasTex);
+    }
 
     this.set1f(p, 'u_cols', this.gridMetrics.cols);
     this.set1f(p, 'u_rows', this.gridMetrics.rows);
@@ -946,7 +1114,9 @@ export class AmalgamationPipeline {
     this.bindTex(p, 'u_sourceTex', 0, fbos.source.tex);
     this.bindTex(p, 'u_pixelTex', 1, fbos.pixel.tex);
     this.bindTex(p, 'u_asciiTex', 2, fbos.ascii.tex);
-    this.bindTex(p, 'u_fontAtlasTex', 3, this.fontAtlasTex);
+    if (this.fontAtlasTex) {
+      this.bindTex(p, 'u_fontAtlasTex', 3, this.fontAtlasTex);
+    }
     this.bindTex(p, 'u_pinnedCharTex', 4, this.pinnedCharTex);
     this.bindTex(p, 'u_pinnedColorTex', 5, this.pinnedColorTex);
 
@@ -1239,7 +1409,12 @@ export class AmalgamationPipeline {
     const gl = this.gl;
     this.destroyFbos();
 
-    gl.deleteTexture(this.fontAtlasTex);
+    for (const entry of this.fontAtlasCache.values()) {
+      gl.deleteTexture(entry.tex);
+    }
+    this.fontAtlasCache.clear();
+    this.fontAtlasTex = null;
+
     gl.deleteTexture(this.mediaTex);
     gl.deleteTexture(this.pinnedCharTex);
     gl.deleteTexture(this.pinnedColorTex);
@@ -1257,10 +1432,11 @@ export class AmalgamationPipeline {
     ]) {
       gl.deleteProgram(compiled.program);
     }
-    if (this.customGlslProgram) {
-      gl.deleteProgram(this.customGlslProgram.program);
-      this.customGlslProgram = null;
+    for (const cachedProg of this.customGlslCache.values()) {
+      gl.deleteProgram(cachedProg.program);
     }
+    this.customGlslCache.clear();
+    this.customGlslProgram = null;
     gl.deleteShader(this.vertShader);
     gl.deleteVertexArray(this.vao);
     if (this.releaseContextOnDestroy) {

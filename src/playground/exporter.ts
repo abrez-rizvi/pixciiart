@@ -1,5 +1,14 @@
 import type { CanvasRenderContext } from '../designs/types';
-import { AmalgamationEngine, createAmalgamationEngine } from '../engine/index';
+import {
+  AmalgamationEngine,
+  BeforeRenderInfo,
+  SceneSpec,
+  SharedCompositorRenderer,
+  cloneSceneSpec,
+  createAmalgamationEngine,
+} from '../engine/index';
+import { getProjectBounds } from '../project/state';
+import type { ArtboardItem, ProjectSpec } from '../project/types';
 import { buildExportFilename, pickSupportedWebmMimeType } from './export-utils';
 
 export interface ExportHooks {
@@ -36,8 +45,59 @@ export interface WebmExportSession {
   stop: () => void;
 }
 
+function prepareSpecWithCanvasHooks(
+  baseSpec: SceneSpec,
+  width: number,
+  height: number,
+  hooks?: ExportHooks
+): { spec: SceneSpec; onBeforeRender?: (info: BeforeRenderInfo) => void } {
+  const spec = cloneSceneSpec(baseSpec);
+  if (!hooks?.renderCanvas) {
+    return { spec };
+  }
+
+  const renderCanvas = hooks.renderCanvas;
+  const export2dCanvas = document.createElement('canvas');
+  export2dCanvas.width = width;
+  export2dCanvas.height = height;
+  const ctx = export2dCanvas.getContext('2d');
+  if (!ctx) {
+    throw new Error('Canvas2D context unavailable for export');
+  }
+  spec.source = { type: 'media', element: export2dCanvas, flipY: true };
+  const frozenParams = hooks.params ? { ...hooks.params } : {};
+  const frozenPalette = { ...spec.palette };
+  const onBeforeRender = (info: BeforeRenderInfo) => {
+    if (export2dCanvas.width !== info.width || export2dCanvas.height !== info.height) {
+      export2dCanvas.width = info.width;
+      export2dCanvas.height = info.height;
+    }
+    renderCanvas({
+      ctx,
+      width: info.width,
+      height: info.height,
+      time: info.time,
+      dt: info.dt,
+      pointer: info.pointer,
+      params: frozenParams,
+      palette: frozenPalette,
+    });
+  };
+  return { spec, onBeforeRender };
+}
+
 function createExportInstance(
   liveEngine: AmalgamationEngine,
+  width: number,
+  height: number,
+  hooks?: ExportHooks
+): { canvas: HTMLCanvasElement; engine: AmalgamationEngine } {
+  return createExportInstanceFromSpec(liveEngine.getSpec(), liveEngine.getTime(), width, height, hooks);
+}
+
+function createExportInstanceFromSpec(
+  baseSpec: SceneSpec,
+  initialTime: number,
   width: number,
   height: number,
   hooks?: ExportHooks
@@ -46,51 +106,11 @@ function createExportInstance(
   offscreenCanvas.width = width;
   offscreenCanvas.height = height;
 
-  const spec = liveEngine.getSpec();
-  let onBeforeRender:
-    | ((info: {
-        time: number;
-        dt: number;
-        width: number;
-        height: number;
-        pointer: readonly [number, number, number, number];
-      }) => void)
-    | undefined;
-
-  if (hooks?.renderCanvas) {
-    const renderCanvas = hooks.renderCanvas;
-    const export2dCanvas = document.createElement('canvas');
-    export2dCanvas.width = width;
-    export2dCanvas.height = height;
-    const ctx = export2dCanvas.getContext('2d');
-    if (!ctx) {
-      throw new Error('Canvas2D context unavailable for export');
-    }
-    spec.source = { type: 'media', element: export2dCanvas, flipY: true };
-    const frozenParams = hooks.params ? { ...hooks.params } : {};
-    const frozenPalette = { ...spec.palette };
-    onBeforeRender = (info) => {
-      if (export2dCanvas.width !== info.width || export2dCanvas.height !== info.height) {
-        export2dCanvas.width = info.width;
-        export2dCanvas.height = info.height;
-      }
-      renderCanvas({
-        ctx,
-        width: info.width,
-        height: info.height,
-        time: info.time,
-        dt: info.dt,
-        pointer: info.pointer,
-        params: frozenParams,
-        palette: frozenPalette,
-      });
-    };
-  }
-
+  const { spec, onBeforeRender } = prepareSpecWithCanvasHooks(baseSpec, width, height, hooks);
   const exportEngine = createAmalgamationEngine(offscreenCanvas, spec, {
     fixedSize: { width, height, dpr: 1 },
     preserveDrawingBuffer: true,
-    initialTime: liveEngine.getTime(),
+    initialTime,
     releaseContextOnDestroy: true,
     onBeforeRender,
   });
@@ -159,6 +179,149 @@ export function startCleanWebmExport(
   onProgress?: (elapsedMs: number, durationMs: number) => void,
   hooks?: ExportHooks
 ): WebmExportSession {
+  return startWebmExportFromSpec(
+    liveEngine.getSpec(),
+    liveEngine.getTime(),
+    width,
+    height,
+    durationMs,
+    onProgress,
+    hooks
+  );
+}
+
+export function startArtboardWebmExport(
+  baseSpec: SceneSpec,
+  time: number,
+  width: number,
+  height: number,
+  durationMs = 4000,
+  onProgress?: (elapsedMs: number, durationMs: number) => void,
+  hooks?: ExportHooks
+): WebmExportSession {
+  return startWebmExportFromSpec(baseSpec, time, width, height, durationMs, onProgress, hooks);
+}
+
+export async function exportArtboardPng(
+  renderer: SharedCompositorRenderer,
+  baseSpec: SceneSpec,
+  time: number,
+  width: number,
+  height: number,
+  hooks?: ExportHooks
+): Promise<PngExportResult> {
+  const { spec, onBeforeRender } = prepareSpecWithCanvasHooks(baseSpec, width, height, hooks);
+  const blob = await renderer.renderCleanPngBlob({
+    width,
+    height,
+    dpr: 1,
+    spec,
+    time,
+    dt: 0,
+    onBeforeRender,
+  });
+  const filename = buildExportFilename(spec.view, width, height, 'png', hooks?.designId);
+  return { blob, filename, width, height };
+}
+
+export function exportArtboardAsciiTxt(
+  renderer: SharedCompositorRenderer,
+  baseSpec: SceneSpec,
+  time: number,
+  width: number,
+  height: number,
+  hooks?: ExportHooks
+): AsciiExportResult {
+  const { spec, onBeforeRender } = prepareSpecWithCanvasHooks(baseSpec, width, height, hooks);
+  const { text, cols, rows } = renderer.captureCleanAsciiText({
+    width,
+    height,
+    dpr: 1,
+    spec,
+    time,
+    dt: 0,
+    onBeforeRender,
+  });
+  const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+  const filename = buildExportFilename(spec.view, cols, rows, 'txt', hooks?.designId);
+  return { blob, text, cols, rows, filename };
+}
+
+export async function exportProjectBoardPng(
+  renderer: SharedCompositorRenderer,
+  project: ProjectSpec,
+  time: number,
+  resolveItemInput: (item: ArtboardItem) => { spec: SceneSpec; hooks?: ExportHooks },
+  maxDim = 3840
+): Promise<PngExportResult> {
+  const bounds = getProjectBounds(project);
+  const pad = 24;
+  const worldW = bounds.width + pad * 2;
+  const worldH = bounds.height + pad * 2;
+  const scale = Math.min(1, maxDim / Math.max(worldW, worldH));
+  const outW = Math.max(160, Math.round(worldW * scale));
+  const outH = Math.max(160, Math.round(worldH * scale));
+
+  const boardCanvas = document.createElement('canvas');
+  boardCanvas.width = outW;
+  boardCanvas.height = outH;
+  const boardCtx = boardCanvas.getContext('2d');
+  if (!boardCtx) {
+    throw new Error('Canvas2D context unavailable for project board export');
+  }
+  boardCtx.fillStyle = '#050a11';
+  boardCtx.fillRect(0, 0, outW, outH);
+
+  const scratchCanvas = document.createElement('canvas');
+  const scratchCtx = scratchCanvas.getContext('2d');
+  if (!scratchCtx) {
+    throw new Error('Canvas2D scratch context unavailable for project board export');
+  }
+
+  const ordered = [...project.artboards].sort((a, b) => a.zIndex - b.zIndex);
+  for (const item of ordered) {
+    const destW = Math.max(32, Math.round(item.width * scale));
+    const destH = Math.max(32, Math.round(item.height * scale));
+    const destX = Math.round((item.x - item.width * 0.5 - (bounds.left - pad)) * scale);
+    const destY = Math.round((item.y - item.height * 0.5 - (bounds.top - pad)) * scale);
+
+    const { spec: itemSpec, hooks } = resolveItemInput(item);
+    const { spec, onBeforeRender } = prepareSpecWithCanvasHooks(itemSpec, destW, destH, hooks);
+    renderer.renderToCanvas(scratchCanvas, scratchCtx, {
+      width: destW,
+      height: destH,
+      dpr: 1,
+      spec,
+      time,
+      dt: 0,
+      onBeforeRender,
+    });
+    boardCtx.drawImage(scratchCanvas, destX, destY, destW, destH);
+  }
+
+  const blob = await new Promise<Blob>((resolve, reject) => {
+    boardCanvas.toBlob((out) => {
+      if (!out || out.size === 0) {
+        reject(new Error('Project board PNG export produced an empty buffer'));
+        return;
+      }
+      resolve(out);
+    }, 'image/png');
+  });
+
+  const filename = `pixciirt-project-board-${outW}x${outH}.png`;
+  return { blob, filename, width: outW, height: outH };
+}
+
+function startWebmExportFromSpec(
+  baseSpec: SceneSpec,
+  time: number,
+  width: number,
+  height: number,
+  durationMs = 4000,
+  onProgress?: (elapsedMs: number, durationMs: number) => void,
+  hooks?: ExportHooks
+): WebmExportSession {
   if (typeof MediaRecorder === 'undefined') {
     throw new Error('MediaRecorder is unavailable in this browser');
   }
@@ -167,7 +330,7 @@ export function startCleanWebmExport(
     throw new Error('No supported WebM video codec is available in MediaRecorder');
   }
 
-  const { canvas, engine } = createExportInstance(liveEngine, width, height, hooks);
+  const { canvas, engine } = createExportInstanceFromSpec(baseSpec, time, width, height, hooks);
   if (typeof canvas.captureStream !== 'function') {
     engine.destroy();
     throw new Error('HTMLCanvasElement.captureStream() is unavailable in this browser');
@@ -235,7 +398,7 @@ export function startCleanWebmExport(
           return;
         }
         const filename = buildExportFilename(
-          liveEngine.getSpec().view,
+          baseSpec.view,
           width,
           height,
           'webm',

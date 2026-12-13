@@ -188,17 +188,41 @@ function drawGradedMediaFrame(
 
 export function createImageAssetDesign(cfg: ImageAssetConfig): DesignDefinition {
   let cachedImg: HTMLImageElement | null = null;
+  let loadPromise: Promise<void> | null = null;
 
-  const getDrawable = (): DrawableDimensions | null => {
+  const ensureImage = (): HTMLImageElement | null => {
     if (typeof Image === 'undefined') return null;
     if (!cachedImg) {
       cachedImg = new Image();
+      cachedImg.crossOrigin = 'anonymous';
       cachedImg.decoding = 'async';
-      cachedImg.addEventListener('load', notifyMediaReady);
+      loadPromise = new Promise<void>((resolve, reject) => {
+        const img = cachedImg!;
+        const timer =
+          typeof window !== 'undefined'
+            ? window.setTimeout(() => reject(new Error(`Timed out loading image: ${cfg.src}`)), 15000)
+            : 0;
+        const onLoad = () => {
+          if (timer) window.clearTimeout(timer);
+          notifyMediaReady();
+          resolve();
+        };
+        const onError = () => {
+          if (timer) window.clearTimeout(timer);
+          reject(new Error(`Failed to load image: ${cfg.src}`));
+        };
+        img.addEventListener('load', onLoad, { once: true });
+        img.addEventListener('error', onError, { once: true });
+      });
       cachedImg.src = cfg.src;
     }
-    if (!cachedImg.complete || cachedImg.naturalWidth <= 0) return null;
-    return { source: cachedImg, natW: cachedImg.naturalWidth, natH: cachedImg.naturalHeight };
+    return cachedImg;
+  };
+
+  const getDrawable = (): DrawableDimensions | null => {
+    const img = ensureImage();
+    if (!img || !img.complete || img.naturalWidth <= 0) return null;
+    return { source: img, natW: img.naturalWidth, natH: img.naturalHeight };
   };
 
   return {
@@ -212,6 +236,12 @@ export function createImageAssetDesign(cfg: ImageAssetConfig): DesignDefinition 
     ...(cfg.defaultSize ? { defaultSize: cfg.defaultSize } : {}),
     spec: cfg.spec,
     params: buildMediaParams(cfg),
+    prepareForRender: async () => {
+      const img = ensureImage();
+      if (!img) return;
+      if (img.complete && img.naturalWidth > 0) return;
+      if (loadPromise) await loadPromise;
+    },
     renderCanvas: (frame) => drawGradedMediaFrame(getDrawable(), frame, cfg),
   };
 }
@@ -219,12 +249,15 @@ export function createImageAssetDesign(cfg: ImageAssetConfig): DesignDefinition 
 export function createVideoAssetDesign(cfg: VideoAssetConfig): DesignDefinition {
   let cachedVideo: HTMLVideoElement | null = null;
   let cachedPoster: HTMLImageElement | null = null;
+  let metadataPromise: Promise<void> | null = null;
+  let deterministicMode = false;
 
-  const getDrawable = (dt: number): DrawableDimensions | null => {
+  const ensureVideo = (): HTMLVideoElement | null => {
     if (typeof document === 'undefined') return null;
 
-    if (!cachedPoster && typeof Image !== 'undefined') {
+    if (!cachedPoster && cfg.posterSrc && typeof Image !== 'undefined') {
       cachedPoster = new Image();
+      cachedPoster.crossOrigin = 'anonymous';
       cachedPoster.decoding = 'async';
       cachedPoster.addEventListener('load', notifyMediaReady);
       cachedPoster.src = cfg.posterSrc;
@@ -232,23 +265,56 @@ export function createVideoAssetDesign(cfg: VideoAssetConfig): DesignDefinition 
 
     if (!cachedVideo) {
       cachedVideo = document.createElement('video');
+      cachedVideo.crossOrigin = 'anonymous';
       cachedVideo.muted = true;
       cachedVideo.loop = true;
       cachedVideo.playsInline = true;
       cachedVideo.preload = 'auto';
-      cachedVideo.addEventListener('loadeddata', () => {
-        notifyMediaReady();
-        void cachedVideo?.play().catch(() => {});
+
+      metadataPromise = new Promise<void>((resolve, reject) => {
+        const vid = cachedVideo!;
+        const timer =
+          typeof window !== 'undefined'
+            ? window.setTimeout(
+                () => reject(new Error(`Timed out loading video: ${cfg.videoSrc}`)),
+                20000
+              )
+            : 0;
+        const onReady = () => {
+          if (vid.readyState < 1) return;
+          if (timer) window.clearTimeout(timer);
+          vid.removeEventListener('loadedmetadata', onReady);
+          vid.removeEventListener('loadeddata', onReady);
+          notifyMediaReady();
+          if (!deterministicMode) {
+            void vid.play().catch(() => {});
+          }
+          resolve();
+        };
+        const onError = () => {
+          if (timer) window.clearTimeout(timer);
+          reject(new Error(`Failed to load video: ${cfg.videoSrc}`));
+        };
+        vid.addEventListener('loadedmetadata', onReady);
+        vid.addEventListener('loadeddata', onReady);
+        vid.addEventListener('error', onError, { once: true });
       });
+
       cachedVideo.src = cfg.videoSrc;
     }
+    return cachedVideo;
+  };
 
-    if (dt > 0 && cachedVideo.paused && cachedVideo.readyState >= 2) {
-      void cachedVideo.play().catch(() => {});
+  const getDrawable = (dt: number): DrawableDimensions | null => {
+    const vid = ensureVideo();
+    if (!vid) return null;
+
+    if (!deterministicMode && dt > 0 && vid.paused && vid.readyState >= 2) {
+      void vid.play().catch(() => {});
     }
 
-    if (cachedVideo.readyState >= 2 && cachedVideo.videoWidth > 0) {
-      return { source: cachedVideo, natW: cachedVideo.videoWidth, natH: cachedVideo.videoHeight };
+    if (vid.readyState >= 2 && vid.videoWidth > 0) {
+      return { source: vid, natW: vid.videoWidth, natH: vid.videoHeight };
     }
     if (cachedPoster && cachedPoster.complete && cachedPoster.naturalWidth > 0) {
       return { source: cachedPoster, natW: cachedPoster.naturalWidth, natH: cachedPoster.naturalHeight };
@@ -267,6 +333,48 @@ export function createVideoAssetDesign(cfg: VideoAssetConfig): DesignDefinition 
     ...(cfg.defaultSize ? { defaultSize: cfg.defaultSize } : {}),
     spec: cfg.spec,
     params: buildMediaParams(cfg),
+    prepareForRender: async (timeSec: number, deterministic: boolean) => {
+      deterministicMode = deterministic;
+      const vid = ensureVideo();
+      if (!vid) return;
+      if (vid.readyState < 1 && metadataPromise) {
+        await metadataPromise;
+      }
+      if (!deterministic) return;
+
+      vid.pause();
+      const dur = vid.duration;
+      const wrapped = Number.isFinite(dur) && dur > 0 ? ((timeSec % dur) + dur) % dur : 0;
+      const target =
+        Number.isFinite(dur) && dur > 0.01 ? Math.min(wrapped, Math.max(0, dur - 0.004)) : 0;
+
+      if (Math.abs(vid.currentTime - target) > 0.002 || vid.readyState < 2) {
+        await new Promise<void>((resolve) => {
+          let settled = false;
+          const finish = () => {
+            if (settled) return;
+            settled = true;
+            vid.removeEventListener('seeked', onSeekOrCanPlay);
+            vid.removeEventListener('canplay', onSeekOrCanPlay);
+            resolve();
+          };
+          const timer =
+            typeof window !== 'undefined' ? window.setTimeout(finish, 3000) : 0;
+          const onSeekOrCanPlay = () => {
+            if (vid.seeking || vid.readyState < 2) return;
+            if (timer) window.clearTimeout(timer);
+            finish();
+          };
+          vid.addEventListener('seeked', onSeekOrCanPlay);
+          vid.addEventListener('canplay', onSeekOrCanPlay);
+          vid.currentTime = target;
+          if (!vid.seeking && vid.readyState >= 2) {
+            if (timer) window.clearTimeout(timer);
+            finish();
+          }
+        });
+      }
+    },
     renderCanvas: (frame) => drawGradedMediaFrame(getDrawable(frame.dt), frame, cfg),
   };
 }

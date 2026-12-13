@@ -11,6 +11,10 @@ import { MAX_ASSET_SIZE, MIN_ASSET_SIZE, MIN_ZOOM } from '../src/playground/view
 import {
   ARTBOARD_GAP,
   addArtboard,
+  addExternalArtboard,
+  applySpecPathPatch,
+  buildCliRenderCommand,
+  createExternalArtboardProject,
   createMultiDesignProject,
   createSingleArtboardProject,
   duplicateArtboard,
@@ -169,5 +173,57 @@ describe('Multi-asset ProjectSpec model & shared renderer math', () => {
     expect(ptr.ripples[1].age).toBeCloseTo(0.1, 4);
     expect(ptr.ripples[1].strength).toBeLessThan(0.95);
     expect(Math.abs(ptr.velU)).toBeLessThan(Math.abs(0.3 * 24));
+  });
+
+  it('supports externalSource artboards, spec path patching, and CLI command generation', () => {
+    let extProj = createExternalArtboardProject(
+      { kind: 'image', path: 'input assets/62c3736ac10910689dc7671582fbc52b~2.jpg' },
+      { width: 800, height: 600, view: 'crt' }
+    );
+    expect(extProj.artboards[0].designId).toBe('external-image');
+    expect(extProj.artboards[0].externalSource?.kind).toBe('image');
+
+    extProj = addExternalArtboard(
+      extProj,
+      { kind: 'video', path: 'input assets/firewatch.mp4', posterPath: 'input assets/poster.jpg' },
+      { width: 1280, height: 720, view: 'amalgamation' }
+    );
+    expect(extProj.artboards).toHaveLength(2);
+    expect(extProj.artboards[1].externalSource?.kind).toBe('video');
+
+    const roundtrip = parseProjectSpec(serializeProject(extProj));
+    expect(roundtrip).toEqual(extProj);
+
+    expect(() =>
+      parseProjectSpec({
+        ...extProj,
+        artboards: [{ ...extProj.artboards[0], externalSource: { kind: 'audio', path: 'a.mp3' } }],
+      })
+    ).toThrow(/externalSource\.kind/);
+
+    // Spec path patching validates bounds, types, strings, and enums
+    let overrides = applySpecPathPatch({}, 'crt.bloomStrength', '1.35');
+    overrides = applySpecPathPatch(overrides, 'palette.cyan', '#00ffcc');
+    overrides = applySpecPathPatch(overrides, 'routing.lensMode', 'ascii');
+    overrides = applySpecPathPatch(overrides, 'pixel.ditherMatrix', '4');
+    expect(overrides.crt?.bloomStrength).toBe(1.35);
+    expect(overrides.palette?.cyan).toBe('#00ffcc');
+    expect(overrides.routing?.lensMode).toBe('ascii');
+    expect(overrides.pixel?.ditherMatrix).toBe(4);
+
+    expect(() => applySpecPathPatch({}, 'crt.bloomStrength', '99')).toThrow(/out of bounds/);
+    expect(() => applySpecPathPatch({}, 'bad.key', '1')).toThrow(/unknown spec section/);
+    expect(() => applySpecPathPatch({}, 'crt.scanlines', 'not-a-number')).toThrow(/finite number/);
+
+    // CLI command generation (project mode vs standalone mode)
+    const projCmd = buildCliRenderCommand(extProj.artboards[0], { projectFile: 'project.json' });
+    expect(projCmd).toContain('pixciirt render project.json --item');
+
+    const standaloneItem = updateArtboard(extProj, extProj.artboards[0].id, { overrides }).artboards[0];
+    const standaloneCmd = buildCliRenderCommand(standaloneItem, { time: 2.5 });
+    expect(standaloneCmd).toContain('--view crt');
+    expect(standaloneCmd).toContain('--size 800x600');
+    expect(standaloneCmd).toContain('--set crt.bloomStrength=1.35');
+    expect(standaloneCmd).toContain('--time 2.5');
   });
 });

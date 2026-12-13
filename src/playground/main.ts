@@ -1,3 +1,7 @@
+import {
+  getExternalDesignForItem,
+  invalidateExternalGlslCache,
+} from '../designs/lib/external-source';
 import { getAllDesigns, getDefaultDesign, getDesignById } from '../designs/registry';
 import {
   DesignDefinition,
@@ -26,6 +30,7 @@ import {
 } from '../engine/index';
 import {
   addArtboard,
+  buildCliRenderCommand,
   createMultiDesignProject,
   createSingleArtboardProject,
   duplicateArtboard,
@@ -36,6 +41,7 @@ import {
   isArtboardVisible,
   isProjectCanvasMode,
   moveArtboardByScreenDelta,
+  parseProjectSpec,
   removeArtboard,
   resizeArtboardByHandle,
   selectArtboard,
@@ -54,6 +60,7 @@ import {
   startArtboardWebmExport,
   triggerBlobDownload,
 } from './exporter';
+import { initHeadlessBridge } from './headless-bridge';
 import { parsePreviewParams } from './preview-params';
 import {
   MAX_ASSET_SIZE,
@@ -62,6 +69,16 @@ import {
   MIN_ZOOM,
   ResizeHandle,
 } from './viewport';
+
+const urlPreviewBoot = parsePreviewParams(window.location.search);
+
+if (urlPreviewBoot.headless) {
+  initHeadlessBridge();
+} else {
+  bootInteractivePlayground(urlPreviewBoot);
+}
+
+function bootInteractivePlayground(urlPreview: ReturnType<typeof parsePreviewParams>): void {
 
 interface SliderConfig {
   key: ControlKey;
@@ -105,6 +122,7 @@ const togglePlayBtn = document.getElementById('toggle-play') as HTMLButtonElemen
 const toggleDrawerBtn = document.getElementById('toggle-drawer') as HTMLButtonElement;
 const drawerEl = document.getElementById('controls-drawer') as HTMLElement;
 
+const projectSyncBadgeEl = document.getElementById('project-sync-badge') as HTMLSpanElement;
 const projectCountEl = document.getElementById('project-count') as HTMLSpanElement;
 const projectAddBtn = document.getElementById('project-add') as HTMLButtonElement;
 const projectDupBtn = document.getElementById('project-dup') as HTMLButtonElement;
@@ -136,6 +154,7 @@ const exportWebmBtn = document.getElementById('export-webm') as HTMLButtonElemen
 const exportTxtBtn = document.getElementById('export-txt') as HTMLButtonElement;
 const exportBoardPngBtn = document.getElementById('export-board-png') as HTMLButtonElement;
 const copyProjectJsonBtn = document.getElementById('copy-project-json') as HTMLButtonElement;
+const copyCliCmdBtn = document.getElementById('copy-cli-cmd') as HTMLButtonElement;
 const exportStatusEl = document.getElementById('export-status') as HTMLDivElement;
 
 const viewButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('.view-btn'));
@@ -183,7 +202,6 @@ function mergePartialSpec(base: PartialSceneSpec, patch: PartialSceneSpec): Part
 }
 
 const designs = getAllDesigns();
-const urlPreview = parsePreviewParams(window.location.search);
 const bootNotices = [...urlPreview.warnings];
 const hudEnabled = urlPreview.hud;
 
@@ -266,7 +284,45 @@ let resizeSession: {
 } | null = null;
 let moveSession: { pointerId: number; artboardId: string; lastX: number; lastY: number } | null = null;
 
+let syncActive = false;
+let localRev = 0;
+let syncedProjectFileName = 'project.json';
+let applyingRemote = false;
+let saveTimer: number | null = null;
+const syncClientId =
+  typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID()
+    : `tab-${Math.random().toString(36).slice(2)}-${Date.now()}`;
+
+function scheduleProjectSave(): void {
+  if (!syncActive || applyingRemote) return;
+  if (saveTimer !== null) {
+    window.clearTimeout(saveTimer);
+  }
+  saveTimer = window.setTimeout(async () => {
+    saveTimer = null;
+    if (!syncActive || applyingRemote) return;
+    try {
+      const res = await fetch('/api/project', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ project, clientId: syncClientId }),
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as { ok?: boolean; rev?: number };
+      if (typeof data.rev === 'number') {
+        localRev = Math.max(localRev, data.rev);
+      }
+    } catch {
+      // Ignore transient offline save failures
+    }
+  }, 180);
+}
+
 function getDesignForItem(item: ArtboardItem): DesignDefinition {
+  if (item.externalSource) {
+    return getExternalDesignForItem(item) ?? getDefaultDesign();
+  }
   return getDesignById(item.designId) ?? getDefaultDesign();
 }
 
@@ -401,6 +457,7 @@ function createArtboardRuntime(itemId: string): ArtboardRuntime {
     if (!wasSelected) {
       project = selectArtboard(project, itemId, project.artboards.length > 1);
       syncAllUiAfterProjectChange();
+      scheduleProjectSave();
     }
     if (!isPlaying) {
       renderAllVisible(0);
@@ -717,6 +774,7 @@ for (const el of handleEls) {
   const endResize = (e: PointerEvent) => {
     if (!resizeSession || resizeSession.pointerId !== e.pointerId) return;
     resizeSession = null;
+    scheduleProjectSave();
     if (!isPlaying) renderAllVisible(0);
   };
   el.addEventListener('pointerup', endResize);
@@ -754,6 +812,7 @@ assetHeaderEl.addEventListener('pointermove', (e) => {
 const endMove = (e: PointerEvent) => {
   if (!moveSession || moveSession.pointerId !== e.pointerId) return;
   moveSession = null;
+  scheduleProjectSave();
   if (!isPlaying) renderAllVisible(0);
 };
 assetHeaderEl.addEventListener('pointerup', endMove);
@@ -855,6 +914,7 @@ zoomResetBtn.addEventListener('click', () => {
   }
   renderViewportChrome();
   syncProjectPanelUi();
+  scheduleProjectSave();
   if (!isPlaying) renderAllVisible(0);
 });
 
@@ -956,6 +1016,7 @@ for (const cfg of sliderConfigs) {
         // Validate spec eagerly before committing state
         resolveArtboardSpec(nextItem, rt?.mediaCanvas ?? document.createElement('canvas'));
         project = updateArtboard(project, selected.id, { overrides: nextOverrides });
+        scheduleProjectSave();
         if (!isPlaying) renderArtboard(nextItem, 0);
       });
     },
@@ -1029,6 +1090,7 @@ function renderDesignParamsUi(item: ArtboardItem, design: DesignDefinition): voi
           const cur = getSelectedArtboard(project);
           const nextParams = { ...cur.params, [param.key]: num };
           project = updateArtboard(project, cur.id, { params: nextParams });
+          scheduleProjectSave();
           if (!isPlaying) {
             const updated = getSelectedArtboard(project);
             renderArtboard(updated, 0);
@@ -1067,6 +1129,7 @@ function syncProjectPanelUi(): void {
     row.addEventListener('click', () => {
       project = selectArtboard(project, item.id, true);
       syncAllUiAfterProjectChange();
+      scheduleProjectSave();
       if (!isPlaying) renderAllVisible(0);
     });
     artboardListEl.append(row);
@@ -1079,16 +1142,19 @@ function syncSelectedArtboardControls(): void {
   const rt = getRuntime(selected.id);
   const spec = resolveArtboardSpec(selected, rt?.mediaCanvas ?? document.createElement('canvas'));
 
-  const idx = Math.max(0, designs.findIndex((d) => d.id === design.id));
-  designCurrentNameEl.textContent = design.name;
-  designCurrentIdxEl.textContent = `${idx + 1}/${designs.length}`;
+  const foundIdx = selected.externalSource
+    ? -1
+    : designs.findIndex((d) => d.id === design.id);
+  designCurrentNameEl.textContent = selected.externalSource ? selected.name : design.name;
+  designCurrentIdxEl.textContent =
+    foundIdx >= 0 ? `${foundIdx + 1}/${designs.length}` : (design.badge ?? 'EXT');
   designDescEl.textContent = design.description;
 
   for (const [id, btn] of designMenuButtons) {
-    btn.classList.toggle('active', id === design.id);
+    btn.classList.toggle('active', !selected.externalSource && id === design.id);
   }
   for (const [id, btn] of designChipButtons) {
-    btn.classList.toggle('active', id === design.id);
+    btn.classList.toggle('active', !selected.externalSource && id === design.id);
   }
 
   renderDesignParamsUi(selected, design);
@@ -1134,6 +1200,7 @@ function addNextDesignArtboard(): void {
     const { width: vw, height: vh } = getViewportSize();
     camera = fitBoundsToCamera(getProjectBounds(project), vw, vh, 64, 128);
     syncAllUiAfterProjectChange();
+    scheduleProjectSave();
     if (!isPlaying) renderAllVisible(0);
   });
 }
@@ -1146,6 +1213,7 @@ function duplicateSelectedArtboard(): void {
     const { width: vw, height: vh } = getViewportSize();
     camera = fitBoundsToCamera(getProjectBounds(project), vw, vh, 64, 128);
     syncAllUiAfterProjectChange();
+    scheduleProjectSave();
     if (!isPlaying) renderAllVisible(0);
   });
 }
@@ -1160,6 +1228,7 @@ function deleteSelectedArtboard(): void {
       camera = fitBoundsToCamera(getProjectBounds(project), vw, vh, 64, 128);
     }
     syncAllUiAfterProjectChange();
+    scheduleProjectSave();
     if (!isPlaying) renderAllVisible(0);
   });
 }
@@ -1198,6 +1267,7 @@ function selectDesignOnSelectedArtboard(design: DesignDefinition): void {
       ...selected,
       name: design.name,
       designId: design.id,
+      externalSource: undefined,
       view: nextView,
       params: nextParams,
       overrides: {},
@@ -1212,6 +1282,7 @@ function selectDesignOnSelectedArtboard(design: DesignDefinition): void {
     project = updateArtboard(project, selected.id, {
       name: candidateItem.name,
       designId: candidateItem.designId,
+      externalSource: undefined,
       view: candidateItem.view,
       params: candidateItem.params,
       overrides: candidateItem.overrides,
@@ -1226,6 +1297,7 @@ function selectDesignOnSelectedArtboard(design: DesignDefinition): void {
     }
 
     syncAllUiAfterProjectChange();
+    scheduleProjectSave();
     renderAllVisible(0);
 
     if (project.artboards.length === 1) {
@@ -1248,6 +1320,7 @@ function setActiveView(view: ViewMode): void {
     project = updateArtboard(project, selected.id, { view });
     syncProjectPanelUi();
     syncSelectedArtboardControls();
+    scheduleProjectSave();
     if (!isPlaying) renderArtboard(getSelectedArtboard(project), 0);
   });
 }
@@ -1324,6 +1397,7 @@ assetFitBtn.addEventListener('click', (e) => {
   });
   camera = { zoom: 1, panX: 0, panY: 0 };
   syncAllUiAfterProjectChange();
+  scheduleProjectSave();
   if (!isPlaying) renderAllVisible(0);
 });
 
@@ -1334,6 +1408,7 @@ lensSelect.addEventListener('change', () => {
       routing: { lensMode: lensSelect.value as PointerLensMode },
     });
     project = updateArtboard(project, selected.id, { overrides: nextOverrides });
+    scheduleProjectSave();
     if (!isPlaying) renderArtboard(getSelectedArtboard(project), 0);
   });
 });
@@ -1347,6 +1422,7 @@ resetBtn.addEventListener('click', () => {
       overrides: {},
     });
     syncSelectedArtboardControls();
+    scheduleProjectSave();
     if (!isPlaying) renderArtboard(getSelectedArtboard(project), 0);
   });
 });
@@ -1549,6 +1625,128 @@ copyProjectJsonBtn.addEventListener('click', async () => {
   }
 });
 
+copyCliCmdBtn.addEventListener('click', async () => {
+  try {
+    clearError();
+    const selected = getSelectedArtboard(project);
+    const { width, height } = getResolvedExportDims();
+    const cmd = buildCliRenderCommand(selected, {
+      projectFile: syncActive ? syncedProjectFileName : undefined,
+      width,
+      height,
+      time: projectTime > 0 ? projectTime : undefined,
+    });
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(cmd);
+      setExportStatus(`Copied CLI: ${cmd}`);
+    } else {
+      setExportStatus(cmd);
+    }
+  } catch (err) {
+    showError(err);
+  }
+});
+
+function adoptRemoteProject(remoteProj: ProjectSpec, nextRev: number, fitCameraOnLoad: boolean): void {
+  const prevCount = project.artboards.length;
+  const prevIds = project.artboards.map((a) => a.id).join('|');
+  applyingRemote = true;
+  try {
+    localRev = Math.max(localRev, nextRev);
+    syncActive = true;
+    projectSyncBadgeEl.hidden = false;
+    sizeFromDesignDefault = false;
+    project = remoteProj;
+
+    const nextIds = remoteProj.artboards.map((a) => a.id).join('|');
+    if (fitCameraOnLoad || remoteProj.artboards.length !== prevCount || nextIds !== prevIds) {
+      const { width: vw, height: vh } = getViewportSize();
+      if (remoteProj.artboards.length > 1 || getSelectedArtboard(remoteProj).customSize) {
+        camera = fitBoundsToCamera(
+          getProjectBounds(remoteProj),
+          vw,
+          vh,
+          remoteProj.artboards.length > 1 ? 64 : 48,
+          128
+        );
+      } else {
+        camera = { zoom: 1, panX: 0, panY: 0 };
+      }
+    }
+
+    syncAllUiAfterProjectChange();
+    if (!isPlaying) renderAllVisible(0);
+  } finally {
+    applyingRemote = false;
+  }
+}
+
+async function initLiveProjectSync(): Promise<void> {
+  if (urlPreview.sync === false || urlPreview.designId || urlPreview.designIds) return;
+
+  try {
+    const res = await fetch('/api/project', { cache: 'no-store' });
+    if (res.ok) {
+      const payload = (await res.json()) as {
+        ok?: boolean;
+        exists?: boolean;
+        rev?: number;
+        projectPath?: string;
+        project?: unknown;
+      };
+      if (payload.projectPath) {
+        syncedProjectFileName = payload.projectPath.split(/[\\/]/).pop() || 'project.json';
+      }
+      if (payload.exists && payload.project) {
+        adoptRemoteProject(parseProjectSpec(payload.project), payload.rev ?? 1, true);
+      }
+    }
+  } catch {
+    // Local project API not active (e.g. static bundle host)
+    return;
+  }
+
+  if (typeof EventSource === 'undefined') return;
+  const es = new EventSource('/api/events');
+  es.addEventListener('project-updated', (ev) => {
+    try {
+      const data = JSON.parse((ev as MessageEvent<string>).data) as {
+        rev?: number;
+        clientId?: string;
+        projectPath?: string;
+        project?: unknown;
+      };
+      if (data.clientId === syncClientId) return;
+      if (typeof data.rev === 'number' && data.rev <= localRev) return;
+      if (data.projectPath) {
+        syncedProjectFileName = data.projectPath.split(/[\\/]/).pop() || syncedProjectFileName;
+      }
+      if (data.project) {
+        clearError();
+        adoptRemoteProject(parseProjectSpec(data.project), data.rev ?? localRev + 1, false);
+      }
+    } catch (err) {
+      showError(err);
+    }
+  });
+  es.addEventListener('project-cleared', () => {
+    syncActive = false;
+    projectSyncBadgeEl.hidden = true;
+  });
+  es.addEventListener('asset-updated', () => {
+    invalidateExternalGlslCache();
+    if (!isPlaying) renderAllVisible(0);
+  });
+  es.addEventListener('project-error', (ev) => {
+    try {
+      const data = JSON.parse((ev as MessageEvent<string>).data) as { error?: string };
+      if (data.error) showError(data.error);
+    } catch {
+      // Ignore malformed error event
+    }
+  });
+}
+
 window.addEventListener('pixciirt:media-ready', () => {
   if (!isPlaying) {
     renderAllVisible(0);
@@ -1563,6 +1761,7 @@ if (urlPreview.controlsOpen) {
 setPlayState(isPlaying);
 syncAllUiAfterProjectChange();
 renderAllVisible(0);
+void initLiveProjectSync();
 
 if (bootNotices.length > 0) {
   showError(bootNotices.join('\n'));
@@ -1587,3 +1786,4 @@ function tick(now: number): void {
 }
 
 window.requestAnimationFrame(tick);
+}

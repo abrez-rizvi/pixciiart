@@ -1,11 +1,19 @@
-import type { PartialSceneSpec, ViewMode } from '../engine/index';
+import type { PartialSceneSpec, ViewMode } from '../engine/types';
 
 export const PROJECT_SCHEMA_VERSION = 1 as const;
+
+export type ExternalSourceKind = 'image' | 'video' | 'glsl';
+
+export type ExternalSourceSpec =
+  | { kind: 'image'; path: string }
+  | { kind: 'video'; path: string; posterPath?: string }
+  | { kind: 'glsl'; path: string };
 
 export interface ArtboardItem {
   id: string;
   name: string;
   designId: string;
+  externalSource?: ExternalSourceSpec;
   x: number;
   y: number;
   width: number;

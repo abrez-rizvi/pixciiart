@@ -455,9 +455,9 @@ export function normalizeSourceInput(input: unknown): SourceInput {
   fail('source.type', 'unsupported source type', '"builtin" | "glsl" | "media"', type);
 }
 
-type NumRule = readonly [min: number, max: number, integer?: boolean];
+export type NumRule = readonly [min: number, max: number, integer?: boolean];
 
-const FLOW_NUM_RULES: Record<keyof FlowSpec, NumRule> = {
+export const FLOW_NUM_RULES: Record<keyof FlowSpec, NumRule> = {
   speed: [0, 5],
   turbulence: [0, 3],
   ribbonCount: [1, 12, true],
@@ -465,7 +465,7 @@ const FLOW_NUM_RULES: Record<keyof FlowSpec, NumRule> = {
   pointerStrength: [0, 3],
 };
 
-const PALETTE_KEYS: readonly (keyof PaletteSpec)[] = [
+export const PALETTE_KEYS: readonly (keyof PaletteSpec)[] = [
   'background',
   'cyan',
   'mint',
@@ -476,7 +476,7 @@ const PALETTE_KEYS: readonly (keyof PaletteSpec)[] = [
   'asciiHigh',
 ];
 
-const ROUTING_NUM_RULES: Record<Exclude<keyof RoutingSpec, 'lensMode'>, NumRule> = {
+export const ROUTING_NUM_RULES: Record<Exclude<keyof RoutingSpec, 'lensMode'>, NumRule> = {
   asciiMin: [0, 0.9],
   pixelMin: [0, 0.95],
   pixelMax: [0.05, 1.5],
@@ -487,14 +487,14 @@ const ROUTING_NUM_RULES: Record<Exclude<keyof RoutingSpec, 'lensMode'>, NumRule>
   lensRadius: [0.02, 0.6],
 };
 
-const PIXEL_NUM_RULES: Record<Exclude<keyof PixelSpec, 'ditherMatrix'>, NumRule> = {
+export const PIXEL_NUM_RULES: Record<Exclude<keyof PixelSpec, 'ditherMatrix'>, NumRule> = {
   pixelSize: [2, 32],
   ditherStrength: [0, 1.5],
   colorSteps: [2, 16, true],
   sparkIntensity: [0, 2.5],
 };
 
-const ASCII_NUM_RULES: Record<Exclude<keyof AsciiSpec, 'fontFamily' | 'ramp'>, NumRule> = {
+export const ASCII_NUM_RULES: Record<Exclude<keyof AsciiSpec, 'fontFamily' | 'ramp'>, NumRule> = {
   cellHeight: [6, 36],
   edgeThreshold: [0.02, 1],
   flickerRate: [0, 30],
@@ -503,7 +503,7 @@ const ASCII_NUM_RULES: Record<Exclude<keyof AsciiSpec, 'fontFamily' | 'ramp'>, N
   colorMix: [0, 1],
 };
 
-const CRT_NUM_RULES: Record<keyof CrtSpec, NumRule> = {
+export const CRT_NUM_RULES: Record<keyof CrtSpec, NumRule> = {
   bloomStrength: [0, 2.5],
   bloomThreshold: [0.05, 1.5],
   scanlines: [0, 1.5],

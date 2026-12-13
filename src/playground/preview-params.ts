@@ -11,6 +11,8 @@ export interface PreviewUrlParams {
   height?: number;
   hud: boolean;
   controlsOpen: boolean;
+  headless: boolean;
+  sync?: boolean;
   params: Record<string, number>;
   warnings: string[];
 }
@@ -37,6 +39,7 @@ export function parsePreviewParams(search: string): PreviewUrlParams {
   const result: PreviewUrlParams = {
     hud: true,
     controlsOpen: false,
+    headless: false,
     params: {},
     warnings: [],
   };
@@ -120,6 +123,26 @@ export function parsePreviewParams(search: string): PreviewUrlParams {
       result.controlsOpen = parsedControls;
     } else {
       result.warnings.push(`Ignored invalid URL controls="${controlsRaw}"`);
+    }
+  }
+
+  const headlessRaw = query.get('headless');
+  if (headlessRaw !== null) {
+    const parsedHeadless = parseBoolParam(headlessRaw);
+    if (parsedHeadless !== null) {
+      result.headless = parsedHeadless;
+    } else {
+      result.warnings.push(`Ignored invalid URL headless="${headlessRaw}"`);
+    }
+  }
+
+  const syncRaw = query.get('sync');
+  if (syncRaw !== null) {
+    const parsedSync = parseBoolParam(syncRaw);
+    if (parsedSync !== null) {
+      result.sync = parsedSync;
+    } else {
+      result.warnings.push(`Ignored invalid URL sync="${syncRaw}"`);
     }
   }
 

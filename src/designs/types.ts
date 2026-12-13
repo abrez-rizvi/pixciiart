@@ -9,7 +9,7 @@ import {
   VIEW_MODES,
   mergeAndValidateSpec,
   normalizeSourceInput,
-} from '../engine/index';
+} from '../engine/types';
 
 export type DesignKind = 'flow' | 'glsl' | 'canvas';
 
@@ -46,6 +46,7 @@ export interface DesignDefinition {
   spec: PartialSceneSpec;
   params?: readonly DesignParamDef[];
   renderCanvas?: (frame: CanvasRenderContext) => void;
+  prepareForRender?: (timeSec: number, deterministic: boolean) => Promise<void>;
   pinnedCells?: (metrics: EngineMetrics, spec: SceneSpec) => PinnedCell[];
 }
 
@@ -208,11 +209,20 @@ export function buildDesignSpec(
     if (baseSource.type !== 'glsl') {
       throw new Error(`Design "${design.id}": expected glsl source`);
     }
+    const extraUniforms: Record<string, number> = {};
+    if (!design.params || design.params.length === 0) {
+      for (const [k, v] of Object.entries(paramValues)) {
+        if (typeof v === 'number' && Number.isFinite(v)) {
+          extraUniforms[k] = v;
+        }
+      }
+    }
     nextSource = {
       type: 'glsl',
       fragmentShader: baseSource.fragmentShader,
       uniforms: {
         ...(baseSource.uniforms ?? {}),
+        ...extraUniforms,
         ...clampedParams,
       },
     };

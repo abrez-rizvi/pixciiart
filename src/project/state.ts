@@ -1,5 +1,12 @@
 import { DesignDefinition, getDefaultParamValues } from '../designs/types';
-import { PartialSceneSpec, VIEW_MODES, ViewMode } from '../engine/index';
+import {
+  DEFAULT_SCENE_SPEC,
+  PartialSceneSpec,
+  SpecValidationError,
+  VIEW_MODES,
+  ViewMode,
+  mergeAndValidateSpec,
+} from '../engine/types';
 import {
   MAX_ASSET_SIZE,
   MIN_ASSET_SIZE,
@@ -11,6 +18,7 @@ import {
 import {
   ArtboardItem,
   CameraState,
+  ExternalSourceSpec,
   PROJECT_SCHEMA_VERSION,
   ProjectSpec,
   WorldBounds,
@@ -270,6 +278,7 @@ export function duplicateArtboard(project: ProjectSpec, id: string): ProjectSpec
     ...source,
     id: copyId,
     name: `${source.name} Copy`,
+    ...(source.externalSource ? { externalSource: { ...source.externalSource } } : {}),
     x: Math.round(bounds.right + ARTBOARD_GAP + source.width * 0.5),
     y: Math.round(source.y),
     zIndex: maxZIndex(project.artboards) + 1,
@@ -463,6 +472,255 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return proto === Object.prototype || proto === null;
 }
 
+function parseExternalSource(raw: unknown, prefix: string): ExternalSourceSpec {
+  if (!isPlainRecord(raw)) {
+    throw new Error(`${prefix} must be a plain object`);
+  }
+  const kind = raw.kind;
+  if (kind !== 'image' && kind !== 'video' && kind !== 'glsl') {
+    throw new Error(`${prefix}.kind must be "image" | "video" | "glsl"`);
+  }
+  if (typeof raw.path !== 'string' || raw.path.trim().length === 0) {
+    throw new Error(`${prefix}.path must be a non-empty string`);
+  }
+  if (kind === 'video') {
+    if (
+      raw.posterPath !== undefined &&
+      (typeof raw.posterPath !== 'string' || raw.posterPath.trim().length === 0)
+    ) {
+      throw new Error(`${prefix}.posterPath must be a non-empty string when provided`);
+    }
+    return {
+      kind: 'video',
+      path: raw.path,
+      ...(raw.posterPath !== undefined ? { posterPath: raw.posterPath } : {}),
+    };
+  }
+  return { kind, path: raw.path };
+}
+
+export function slugifyStem(rawPath: string): string {
+  const base = rawPath.split(/[\\/]/).pop() ?? rawPath;
+  const stem = base.replace(/\.[^.]+$/, '');
+  const slug = stem
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return slug || 'asset';
+}
+
+export function titleFromPath(rawPath: string): string {
+  const base = rawPath.split(/[\\/]/).pop() ?? rawPath;
+  const stem = base.replace(/\.[^.]+$/, '').trim();
+  return stem || 'External Asset';
+}
+
+export function externalDesignId(kind: ExternalSourceSpec['kind']): string {
+  return `external-${kind}`;
+}
+
+function defaultExternalParams(kind: ExternalSourceSpec['kind']): Record<string, number> {
+  if (kind === 'image') return { signalBoost: 1.15, motion: 0.5, glitch: 0.35 };
+  if (kind === 'video') return { signalBoost: 1.08, motion: 0.25, glitch: 0.15 };
+  return {};
+}
+
+export interface ExternalArtboardOptions {
+  projectName?: string;
+  view?: ViewMode;
+  width?: number;
+  height?: number;
+  name?: string;
+  params?: Readonly<Record<string, number>>;
+  overrides?: PartialSceneSpec;
+}
+
+export function createExternalArtboardProject(
+  source: ExternalSourceSpec,
+  options?: ExternalArtboardOptions
+): ProjectSpec {
+  const width = Math.round(clamp(options?.width ?? 960, MIN_ASSET_SIZE, MAX_ASSET_SIZE));
+  const height = Math.round(clamp(options?.height ?? 600, MIN_ASSET_SIZE, MAX_ASSET_SIZE));
+  const slug = slugifyStem(source.path);
+  const item: ArtboardItem = {
+    id: `${slug}-1`,
+    name: options?.name?.trim() || titleFromPath(source.path),
+    designId: externalDesignId(source.kind),
+    externalSource: { ...source },
+    x: 0,
+    y: 0,
+    width,
+    height,
+    zIndex: 1,
+    view: options?.view ?? 'amalgamation',
+    params: { ...defaultExternalParams(source.kind), ...(options?.params ?? {}) },
+    overrides: options?.overrides ? clonePlain(options.overrides) : {},
+    customSize: true,
+  };
+
+  return {
+    schemaVersion: PROJECT_SCHEMA_VERSION,
+    name: options?.projectName ?? 'Untitled Project',
+    selectedId: item.id,
+    artboards: [item],
+  };
+}
+
+export function addExternalArtboard(
+  project: ProjectSpec,
+  source: ExternalSourceSpec,
+  options?: ExternalArtboardOptions
+): ProjectSpec {
+  const bounds = getProjectBounds(project);
+  const selected = getSelectedArtboard(project);
+  const width = Math.round(clamp(options?.width ?? 960, MIN_ASSET_SIZE, MAX_ASSET_SIZE));
+  const height = Math.round(clamp(options?.height ?? 600, MIN_ASSET_SIZE, MAX_ASSET_SIZE));
+  const slug = slugifyStem(source.path);
+  const id = makeUniqueId(`${slug}-1`, project.artboards);
+
+  const nextItem: ArtboardItem = {
+    id,
+    name: options?.name?.trim() || titleFromPath(source.path),
+    designId: externalDesignId(source.kind),
+    externalSource: { ...source },
+    x: Math.round(bounds.right + ARTBOARD_GAP + width * 0.5),
+    y: Math.round(selected.y),
+    width,
+    height,
+    zIndex: maxZIndex(project.artboards) + 1,
+    view: options?.view ?? 'amalgamation',
+    params: { ...defaultExternalParams(source.kind), ...(options?.params ?? {}) },
+    overrides: options?.overrides ? clonePlain(options.overrides) : {},
+    customSize: true,
+  };
+
+  return {
+    ...project,
+    selectedId: nextItem.id,
+    artboards: [...project.artboards, nextItem],
+  };
+}
+
+const STRING_SPEC_PATHS = new Set<string>([
+  'routing.lensMode',
+  'ascii.fontFamily',
+  'ascii.ramp',
+]);
+
+const SPEC_SECTIONS = new Set<string>(['flow', 'palette', 'routing', 'pixel', 'ascii', 'crt']);
+
+export function applySpecPathPatch(
+  baseOverrides: PartialSceneSpec,
+  dotPath: string,
+  rawValue: string
+): PartialSceneSpec {
+  const trimmedPath = dotPath.trim();
+  const parts = trimmedPath.split('.');
+  if (parts.length !== 2 || !parts[0] || !parts[1]) {
+    throw new SpecValidationError([
+      {
+        path: trimmedPath || 'set',
+        message: 'expected dotted key path in <section>.<key> form',
+        expected: 'e.g. crt.bloomStrength or palette.cyan',
+        received: dotPath,
+      },
+    ]);
+  }
+  const [section, key] = parts;
+  if (!SPEC_SECTIONS.has(section)) {
+    throw new SpecValidationError([
+      {
+        path: trimmedPath,
+        message: `unknown spec section "${section}"`,
+        expected: Array.from(SPEC_SECTIONS).join(' | '),
+        received: section,
+      },
+    ]);
+  }
+
+  let parsedValue: string | number;
+  if (section === 'palette' || STRING_SPEC_PATHS.has(trimmedPath)) {
+    parsedValue = rawValue;
+  } else {
+    const trimmedVal = rawValue.trim();
+    const num = Number(trimmedVal);
+    if (trimmedVal.length === 0 || !Number.isFinite(num)) {
+      throw new SpecValidationError([
+        {
+          path: trimmedPath,
+          message: 'must be a finite number',
+          expected: 'finite number',
+          received: rawValue,
+        },
+      ]);
+    }
+    parsedValue = num;
+  }
+
+  const next = clonePlain(baseOverrides);
+  const mutable = next as Record<string, Record<string, unknown> | undefined>;
+  mutable[section] = {
+    ...(mutable[section] ?? {}),
+    [key]: parsedValue,
+  };
+  // Validate against DEFAULT_SCENE_SPEC so bad keys, bounds, or invariants fail immediately
+  mergeAndValidateSpec(DEFAULT_SCENE_SPEC, next);
+  return next;
+}
+
+function shellQuote(arg: string): string {
+  if (/^[a-zA-Z0-9._:/\\=-]+$/.test(arg)) return arg;
+  return `"${arg.replace(/"/g, '\\"')}"`;
+}
+
+export interface BuildCliCommandOptions {
+  projectFile?: string;
+  width?: number;
+  height?: number;
+  time?: number;
+  output?: string;
+  format?: 'png' | 'mp4' | 'webm' | 'gif' | 'txt';
+}
+
+export function buildCliRenderCommand(item: ArtboardItem, opts?: BuildCliCommandOptions): string {
+  const width = Math.round(opts?.width ?? item.width);
+  const height = Math.round(opts?.height ?? item.height);
+  const ext = opts?.format ?? 'png';
+  const outName = opts?.output ?? `${slugifyStem(item.externalSource?.path ?? item.designId)}.${ext}`;
+  const parts: string[] = ['pixciirt', 'render'];
+
+  if (opts?.projectFile) {
+    parts.push(shellQuote(opts.projectFile), '--item', shellQuote(item.id));
+    if (width !== item.width || height !== item.height) {
+      parts.push('--size', `${width}x${height}`);
+    }
+  } else {
+    const target = item.externalSource?.path ?? item.designId;
+    parts.push(shellQuote(target));
+    parts.push('--view', item.view);
+    parts.push('--size', `${width}x${height}`);
+    for (const [k, v] of Object.entries(item.params)) {
+      if (Number.isFinite(v)) {
+        parts.push('--param', `${k}=${Number(v.toFixed(4))}`);
+      }
+    }
+    for (const [section, sectionVal] of Object.entries(item.overrides)) {
+      if (!sectionVal || typeof sectionVal !== 'object') continue;
+      for (const [k, v] of Object.entries(sectionVal as Record<string, unknown>)) {
+        if (typeof v === 'number' || typeof v === 'string') {
+          parts.push('--set', shellQuote(`${section}.${k}=${v}`));
+        }
+      }
+    }
+  }
+
+  if (opts?.time !== undefined && Number.isFinite(opts.time) && opts.time > 0) {
+    parts.push('--time', String(Number(opts.time.toFixed(3))));
+  }
+  parts.push('-o', shellQuote(outName));
+  return parts.join(' ');
+}
+
 export function parseProjectSpec(raw: unknown): ProjectSpec {
   const data = typeof raw === 'string' ? (JSON.parse(raw) as unknown) : raw;
   if (!isPlainRecord(data)) {
@@ -539,10 +797,16 @@ export function parseProjectSpec(raw: unknown): ProjectSpec {
               throw new Error(`artboards[${i}].overrides must be a plain object`);
             })();
 
+    const externalSource =
+      entry.externalSource !== undefined
+        ? parseExternalSource(entry.externalSource, `artboards[${i}].externalSource`)
+        : undefined;
+
     artboards.push({
       id: entry.id,
       name: entry.name,
       designId: entry.designId,
+      ...(externalSource ? { externalSource } : {}),
       x: entry.x as number,
       y: entry.y as number,
       width,

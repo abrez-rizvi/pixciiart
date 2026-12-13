@@ -1,0 +1,19 @@
+{
+  "name": "pixciirt",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Standalone 2D ASCII x Pixel x CRT WebGL2 Compositor Engine",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.3",
+    "vite": "^6.1.0",
+    "vitest": "^3.0.5"
+  }
+}
